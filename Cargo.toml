@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/gn-core", "crates/gn-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+authors = ["Gravity Notes"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+unicode-segmentation = "1"
+thiserror = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+notify = "9"
+notify-debouncer-mini = "0.8"
+dirs = "7"
+anyhow = "1"

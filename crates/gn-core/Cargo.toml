@@ -1,0 +1,21 @@
+[package]
+name = "gn-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Domain logic for Gravity Notes: markdown block model, folder store, search, wiki links"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+unicode-segmentation.workspace = true
+thiserror.workspace = true
+zip.workspace = true
+notify.workspace = true
+notify-debouncer-mini.workspace = true
+dirs.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

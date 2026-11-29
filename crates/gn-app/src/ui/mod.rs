@@ -1,0 +1,7 @@
+//! The app chrome: one module per pane/dialog, mirroring `../gravity-notes/src/components`.
+
+pub mod editor_pane;
+pub mod folder_rail;
+pub mod note_list;
+pub mod top_bar;
+pub mod workspace_body;
