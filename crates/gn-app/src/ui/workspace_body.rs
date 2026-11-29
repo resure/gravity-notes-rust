@@ -1,13 +1,11 @@
 //! `.workspace__body` — the panel row: folder rail, note list, editor (plus the panel dividers).
 
-use gpui::{Context, IntoElement, Size, div, prelude::*};
+use gpui::{Context, IntoElement, Size, div, prelude::*, px};
 
 use crate::app::GravityNotes;
-use super::{editor_pane, folder_rail, note_list};
+use crate::theme as tokens;
 
-/// Default pane widths, mirrored from `Workspace.tsx` (`RAIL_DEFAULT_WIDTH` / `SIDEBAR_DEFAULT_WIDTH`).
-pub const RAIL_DEFAULT_WIDTH: f32 = 236.0;
-pub const SIDEBAR_DEFAULT_WIDTH: f32 = 324.0;
+use super::{editor_pane, folder_rail, note_list};
 
 pub fn render(
     state: &GravityNotes,
@@ -24,7 +22,19 @@ pub fn render(
         .overflow_hidden();
 
     if !state.sidebar_collapsed {
-        let mut sidebar = div().flex().flex_row().flex_shrink_0().h_full().min_h_0();
+        let mut sidebar = div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .h_full()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .h_full()
+                    .w(px(state.rail_width)),
+            );
         if state.rail_open {
             sidebar = sidebar.child(folder_rail::render(state, cx));
         }
@@ -41,8 +51,7 @@ pub fn render(
             .flex_col()
             .overflow_hidden()
             .bg(theme.bg_paper)
+            .font_family(tokens::UI_FONT)
             .child(editor_pane::render(state, cx)),
     )
 }
-
-

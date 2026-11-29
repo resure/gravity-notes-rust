@@ -16,3 +16,5 @@ gpui = { version = "=0.2.2", default-features = false, features = ["runtime_shad
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+unicode-segmentation.workspace = true
+dirs.workspace = true

@@ -5,8 +5,10 @@
 //! original so the UI layer can be a faithful translation as well.
 
 pub mod block_model;
+pub mod clipboard;
 pub mod markdown;
 pub mod metadata;
+pub mod new_files;
 pub mod note_text;
 pub mod search;
 pub mod settings;

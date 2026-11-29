@@ -6,13 +6,20 @@
 
 mod app;
 mod assets;
+mod fonts;
+mod icons;
+mod prefs;
+mod storage;
 mod theme;
 mod ui;
+mod widgets;
 
 use gpui::{
     App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, actions, px, size,
 };
+
+use crate::widgets::text_input;
 
 use crate::app::GravityNotes;
 use crate::assets::Assets;
@@ -22,9 +29,27 @@ actions!(gravity_notes, [Quit, About]);
 fn main() {
     let application = Application::new().with_assets(Assets);
     application.run(|cx: &mut App| {
+        fonts::load(cx);
         theme::init(cx);
 
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("backspace", text_input::Backspace, Some("TextInput")),
+            KeyBinding::new("delete", text_input::Delete, Some("TextInput")),
+            KeyBinding::new("left", text_input::Left, Some("TextInput")),
+            KeyBinding::new("right", text_input::Right, Some("TextInput")),
+            KeyBinding::new("shift-left", text_input::SelectLeft, Some("TextInput")),
+            KeyBinding::new("shift-right", text_input::SelectRight, Some("TextInput")),
+            KeyBinding::new("cmd-a", text_input::SelectAll, Some("TextInput")),
+            KeyBinding::new("cmd-v", text_input::Paste, Some("TextInput")),
+            KeyBinding::new("cmd-c", text_input::Copy, Some("TextInput")),
+            KeyBinding::new("cmd-x", text_input::Cut, Some("TextInput")),
+            KeyBinding::new("home", text_input::Home, Some("TextInput")),
+            KeyBinding::new("end", text_input::End, Some("TextInput")),
+            KeyBinding::new("enter", text_input::Submit, Some("TextInput")),
+            KeyBinding::new("escape", text_input::Escape, Some("TextInput")),
+            KeyBinding::new("ctrl-cmd-space", text_input::ShowCharacterPalette, Some("TextInput")),
+        ]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         cx.on_action(|_: &About, cx: &mut App| cx.activate(true));
         cx.set_menus(vec![
@@ -63,8 +88,7 @@ fn main() {
         cx.open_window(options, |window, cx| {
             window.set_window_title("Gravity Notes");
             window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-            let theme = (*theme::theme(cx)).clone();
-            cx.new(|cx| GravityNotes::new(theme, cx))
+            cx.new(|cx| GravityNotes::new(window, cx))
         })
         .expect("failed to open the Gravity Notes window");
         cx.activate(true);

@@ -11,6 +11,7 @@ use crate::types::{
 };
 
 pub mod fs_store;
+pub mod registry;
 pub mod transfer;
 pub mod watch;
 

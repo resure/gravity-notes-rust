@@ -670,7 +670,7 @@ impl ShadowStack for DarkShadows {
 
 // ── Global access ───────────────────────────────────────────────────────────────────────────
 
-struct ThemeGlobal(Arc<Theme>);
+pub struct ThemeGlobal(pub Arc<Theme>);
 
 impl Global for ThemeGlobal {}
 
