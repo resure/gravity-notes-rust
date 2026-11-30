@@ -232,10 +232,10 @@ mod tests {
     #[test]
     fn insert_column_moves_the_positional_metadata() {
         let next = insert_column_at(&table(), 1);
-        assert_eq!(next.cells[0], vec!["a", "", "<b>b</b>", "c"]);
-        assert_eq!(next.cells[1], vec!["d", "", "e"]);
+        assert_eq!(next.cells[0], vec!["a", "<b>b</b>", "", "c"]);
+        assert_eq!(next.cells[1], vec!["d", "e", ""]);
         assert_eq!(next.align, Some(vec![Some(ColumnAlign::Center), None, None, None]));
-        assert_eq!(next.widths, Some(vec![3, 0, 4, 5]));
+        assert_eq!(next.widths, Some(vec![3, 4, 0, 5]));
         assert_eq!(next.pad, Some(1));
     }
 

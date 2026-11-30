@@ -31,6 +31,7 @@ actions!(
         DuplicateNote,
         TrashNote,
         ToggleTheme,
+        MoveSelected,
         Quit,
         CloseWindow,
         MinimizeWindow,

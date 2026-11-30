@@ -306,6 +306,11 @@ pub fn decorate(
         for byte in *source_start..source_start + source_char_len {
             source_to_display[byte] = *display_start;
         }
+        // The boundary just past a visible character sits at the end of its display glyph — so a
+        // caret in the gap after a chip's text (before the hidden `]]`) paints at the chip's end.
+        if source_to_display[source_start + source_char_len] == usize::MAX {
+            source_to_display[source_start + source_char_len] = display_start + source_char_len;
+        }
     }
     source_to_display[source_len] = text.len();
     let mut carried = 0usize;
@@ -366,7 +371,7 @@ mod tests {
         assert_eq!(spans[0].inner, "Note");
         assert_eq!(spans[0].target, "Note");
         assert_eq!(spans[0].alias, None);
-        assert_eq!(spans[1].range, 17..41);
+        assert_eq!(spans[1].range, 17..38);
         assert_eq!(spans[1].target, "Folder/Other");
         assert_eq!(spans[1].alias.as_deref(), Some("text"));
     }
@@ -398,15 +403,21 @@ mod tests {
         assert_eq!(decorated.chips.len(), 1);
         assert_eq!(decorated.chips[0].source, 2..10);
         assert_eq!(decorated.chips[0].display, 2..6);
-        // Caret in the source: before the link, inside the chip, at the closing bracket, after it.
+        // Caret in the source: before the link, inside the chip, after the chip text (before the
+        // hidden closing brackets), and after the whole link.
         assert_eq!(decorated.display_offset(0), 0);
         assert_eq!(decorated.display_offset(2), 2); // just after `[[`
-        assert_eq!(decorated.display_offset(6), 6); // just after `Note` (inside the chip)
-        assert_eq!(decorated.display_offset(8), 7); // after `]]` (the source end)
+        assert_eq!(decorated.display_offset(4), 2); // inside the chip text
+        assert_eq!(decorated.display_offset(7), 5); // last chip character
+        assert_eq!(decorated.display_offset(8), 6); // between the chip text and the hidden `]]`
+        assert_eq!(decorated.display_offset(10), 6); // after `]]`: the following space
+        assert_eq!(decorated.display_offset(12), 8); // the source end
         // Clicks in the decorated text map back into the link's source range.
-        assert_eq!(decorated.source_offset(2), 2);
-        assert_eq!(decorated.source_offset(6), 6);
-        assert_eq!(decorated.source_offset(7), 10);
+        assert_eq!(decorated.source_offset(2), 4); // 'N' of "Note"
+        assert_eq!(decorated.source_offset(5), 7); // 'e'
+        assert_eq!(decorated.source_offset(6), 10); // the space after `]]`
+        assert_eq!(decorated.source_offset(7), 11); // 'b'
+        assert_eq!(decorated.source_offset(8), 12); // the source end
     }
 
     #[test]
@@ -415,9 +426,10 @@ mod tests {
         let spans = wiki_spans(&html);
         let decorated = decorate(&doc(&html), &spans, &[false], |_| false);
         assert_eq!(decorated.text, "before display text after");
+        assert_eq!(decorated.chips[0].source, 7..28);
         assert_eq!(decorated.chips[0].display, 7..19);
-        assert_eq!(decorated.source_offset(7), 9); // 'd' of display
-        assert_eq!(decorated.source_offset(19), 25); // after `]]`
+        assert_eq!(decorated.source_offset(7), 14); // 'd' of the display text
+        assert_eq!(decorated.source_offset(19), 28); // after `]]`
     }
 
     #[test]

@@ -1267,6 +1267,7 @@ impl Render for GravityNotes {
             .on_action(cx.listener(|this, _: &crate::actions::HistoryForward, window, cx| this.on_history_forward(window, cx)))
             .on_action(cx.listener(|this, _: &crate::actions::RenameNote, window, cx| this.on_rename_note(window, cx)))
             .on_action(cx.listener(|this, _: &crate::actions::DuplicateNote, window, cx| this.on_duplicate_note(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::MoveSelected, _window, cx| this.on_move_selected(cx)))
             .on_action(cx.listener(|this, _: &crate::actions::TrashNote, window, cx| this.on_trash_note(window, cx)))
             .on_action(cx.listener(|this, _: &crate::actions::ToggleTheme, window, cx| this.on_toggle_theme(window, cx)));
 
@@ -2105,6 +2106,18 @@ impl GravityNotes {
         });
     }
 
+    /// ⌘M: move the open (or selected) note into another folder.
+    fn on_move_selected(&mut self, cx: &mut Context<Self>) {
+        let note_id = self
+            .session
+            .as_ref()
+            .map(|session| session.meta.id.clone())
+            .or_else(|| self.visible_notes().first().map(|note| note.id.clone()));
+        if let Some(note_id) = note_id {
+            self.open_dialog(DialogKind::MoveTo { note_id }, cx);
+        }
+    }
+
     pub fn on_duplicate_note(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(active) = &self.active else {
             return;
@@ -2314,6 +2327,16 @@ impl GravityNotes {
             "sort" => {
                 if let Some(mode) = gn_core::types::SortMode::parse(arg) {
                     self.set_sort_mode(mode, cx);
+                }
+            }
+            "move" => {
+                let note_id = self
+                    .session
+                    .as_ref()
+                    .map(|session| session.meta.id.clone())
+                    .unwrap_or_default();
+                if !note_id.is_empty() {
+                    self.open_dialog(DialogKind::MoveTo { note_id }, cx);
                 }
             }
             "newwin" => {

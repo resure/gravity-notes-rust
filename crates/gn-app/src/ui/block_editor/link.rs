@@ -31,10 +31,7 @@ pub fn link_spans(doc: &InlineDoc) -> Vec<LinkSpan> {
         offset = end;
         let href = match &run.marks.link {
             Some(LinkKind::Url(href)) if !href.is_empty() => href.clone(),
-            _ => {
-                spans.clear_if_trailing();
-                continue;
-            }
+            _ => continue,
         };
         match spans.last_mut() {
             Some(last) if last.range.end == start && last.href == href => {
@@ -49,18 +46,6 @@ pub fn link_spans(doc: &InlineDoc) -> Vec<LinkSpan> {
         }
     }
     spans
-}
-
-/// Small helper on `Vec` used above so a non-link run doesn't merge a link across it.
-trait ClearTrailing {
-    fn clear_if_trailing(&mut self);
-}
-impl ClearTrailing for Vec<LinkSpan> {
-    fn clear_if_trailing(&mut self) {
-        // Keep earlier links; only prevent merging across this gap. `link_spans` checks
-        // `range.end == start` and the href, so nothing is needed here — the trait keeps the loop
-        // readable without a `continue` that would skip the offset bookkeeping.
-    }
 }
 
 /// The link whose text contains `offset`, or that starts/ends exactly at it (a caret just inside
@@ -143,11 +128,12 @@ mod tests {
     #[test]
     fn link_at_is_inclusive_at_both_edges() {
         let doc = doc("a <a href=\"https://x.y\">link</a> b");
+        // Plain text: "a link b" — the link is 2..6.
         assert_eq!(link_at(&doc, 1), None);
         assert_eq!(link_at(&doc, 2).map(|span| span.href), Some("https://x.y".into()));
-        assert_eq!(link_at(&doc, 6).map(|span| span.text), Some("link".into()));
-        assert_eq!(link_at(&doc, 7).map(|span| span.href), Some("https://x.y".into()));
-        assert_eq!(link_at(&doc, 8), None);
+        assert_eq!(link_at(&doc, 4).map(|span| span.text), Some("link".into()));
+        assert_eq!(link_at(&doc, 6).map(|span| span.href), Some("https://x.y".into()));
+        assert_eq!(link_at(&doc, 7), None);
     }
 
     #[test]
