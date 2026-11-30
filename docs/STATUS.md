@@ -97,6 +97,12 @@
   source list.
 - **Block editor pass 2a in progress**: slash menu, block hover gutter (plus + drag handle), drag
   reorder with drop indicator, block type/colour menu, block selection + floating toolbar.
+- **Export/import wired**: orb menu rows now run the real zip transfer (native save/open panels,
+  background export/import, corpus + snapshot refresh, toasts).
+- **Text-file Markdown mode** honours Settings › Editor: `.txt`/extensionless notes can open on the
+  block/source/preview surfaces with the round-trip guard, and preview shows literal text otherwise.
+- **Window lifecycle**: the OS appearance drives the system theme live, and closing a window flushes
+  a dirty buffer synchronously — refusing to close only when the note has an unresolved conflict.
 - **Attachments images in progress**: image cache/decoder + lightbox (`ui::images`, `ui::lightbox`)
   so preview and the block editor can display `Attachments/…` images instead of placeholders.
 

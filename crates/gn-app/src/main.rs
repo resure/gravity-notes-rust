@@ -122,6 +122,13 @@ fn main() {
             window.set_window_title("Gravity Notes");
             window.set_background_appearance(WindowBackgroundAppearance::Opaque);
             let view = cx.new(|cx| GravityNotes::new(window, cx));
+            {
+                let view = view.downgrade();
+                window.on_window_should_close(cx, move |_window, cx| {
+                    view.update(cx, |this, cx| this.flush_before_close(cx))
+                        .unwrap_or(true)
+                });
+            }
             // Debug harness: `GN_DEBUG=cmd,cmd,…` drives the UI from the CLI so screenshots and
             // behaviour can be verified without synthetic input events (which macOS blocks for
             // unattended sessions). Compiled only in debug builds.

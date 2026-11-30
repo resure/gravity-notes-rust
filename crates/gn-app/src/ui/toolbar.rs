@@ -521,9 +521,8 @@ fn toolbar_button(
         t.bg_hover
     };
     let hover_text = t.text_1;
-    base.cursor_pointer().hover(move |this| {
-        this.bg(hover_bg).text_color(hover_text)
-    })
+    base.cursor_pointer()
+        .hover(move |this| this.bg(hover_bg).text_color(hover_text))
 }
 
 /// `.editor-toolbar__divider`: 1×14, 5px either side.
@@ -643,8 +642,8 @@ impl GravityNotes {
 mod tests {
     use super::*;
 
-    use gn_core::block_model::new_block;
     use gn_core::block_model::BlockType;
+    use gn_core::block_model::new_block;
 
     use crate::ui::block_editor::document::Cursor;
 
@@ -671,10 +670,8 @@ mod tests {
 
     #[test]
     fn every_block_type_has_its_own_icon() {
-        let icons: std::collections::HashSet<Icon> = BlockType::ALL
-            .into_iter()
-            .map(block_type_icon)
-            .collect();
+        let icons: std::collections::HashSet<Icon> =
+            BlockType::ALL.into_iter().map(block_type_icon).collect();
         assert_eq!(icons.len(), BlockType::ALL.len());
         assert_eq!(block_type_icon(BlockType::Text), Icon::TextIcon);
         assert_eq!(block_type_icon(BlockType::Heading3), Icon::H3Icon);

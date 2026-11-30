@@ -101,11 +101,14 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> AnyElemen
         if let Some(max) = column {
             column_div = column_div.max_w(px(max));
         }
+        let preview_mode = if state.note_opens_as_markdown(&session.meta.id) {
+            crate::ui::preview::PreviewMode::Full
+        } else {
+            crate::ui::preview::PreviewMode::PlainText
+        };
         let mode = match mode {
-            EditorMode::Preview => crate::ui::preview::PreviewMode::Full,
-            // Temporary body until the block editor lands: the read-only preview is the closest
-            // visual match for a stable note.
-            EditorMode::Blocks => crate::ui::preview::PreviewMode::Full,
+            EditorMode::Preview => preview_mode,
+            EditorMode::Blocks => preview_mode,
             EditorMode::Source => unreachable!(),
         };
         let preview = crate::ui::preview::render(&theme, &session.content, mode, cx);

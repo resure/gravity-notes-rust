@@ -204,6 +204,8 @@ pub struct GravityNotes {
     pub history_index: usize,
     /// Full-text search corpus (bodies + lowercased bodies), loaded after the workspace snapshot.
     pub corpus: Option<Corpus>,
+    /// Re-applies the theme when the OS appearance changes (system theme preference).
+    _appearance_subscription: Option<gpui::Subscription>,
     /// The live folder watcher for the active workspace (external edits).
     watcher: Option<FolderWatcher>,
     _watch_task: Option<Task<()>>,
@@ -287,6 +289,7 @@ impl GravityNotes {
             history: Vec::new(),
             history_index: 0,
             corpus: None,
+            _appearance_subscription: None,
             watcher: None,
             _watch_task: None,
             resizing: None,
@@ -304,6 +307,21 @@ impl GravityNotes {
             _note_task: None,
             _save_task: None,
         };
+        this._appearance_subscription = Some(cx.observe_window_appearance(
+            window,
+            |this, window, cx| {
+                let dark = matches!(
+                    window.appearance(),
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark
+                );
+                if this.system_dark != dark {
+                    this.system_dark = dark;
+                    if this.prefs.theme == crate::prefs::ThemePref::System {
+                        this.apply_theme(cx);
+                    }
+                }
+            },
+        ));
         if let Some(id) = last {
             if let Some(entry) = this.workspaces.iter().find(|entry| entry.id == id).cloned() {
                 let store = Self::open_store(&entry);
@@ -572,7 +590,7 @@ impl GravityNotes {
                         // A note whose Markdown the block model cannot represent exactly opens on
                         // the source surface — the file is never rewritten to fit the editor.
                         let (mode, forced_source) =
-                            if gn_core::note_text::is_markdown_file(&note.meta.id) {
+                            if this.note_opens_as_markdown(&note.meta.id) {
                                 let blocks =
                                     gn_core::markdown::markdown_to_blocks(&note.content);
                                 if gn_core::markdown::is_round_trip_stable(
@@ -1829,6 +1847,18 @@ impl GravityNotes {
         cx.notify();
     }
 
+    /// Whether a note is edited as Markdown: real `.md` notes always; `.txt`/extensionless files
+    /// when Settings › Editor › "Open text files as" says Markdown.
+    pub fn note_opens_as_markdown(&self, id: &str) -> bool {
+        if gn_core::note_text::is_markdown_file(id) {
+            return true;
+        }
+        matches!(
+            self.effective_text_file_mode(),
+            crate::prefs::TextFileModePref::Markdown
+        )
+    }
+
     /// Text-file notes open on the source/plain surface, Markdown on the block surface.
     pub fn default_mode_for(&self, id: &str) -> EditorMode {
         if gn_core::note_text::is_markdown_file(id) {
@@ -2203,6 +2233,16 @@ impl GravityNotes {
                     self.set_sort_mode(mode, cx);
                 }
             }
+            "toolbar" => {
+                self.prefs.show_toolbar = !self.prefs.show_toolbar;
+                self.persist();
+                cx.notify();
+            }
+            "icons" => {
+                self.prefs.show_note_icons = !self.prefs.show_note_icons;
+                self.persist();
+                cx.notify();
+            }
             "sidebar" => self.toggle_sidebar(cx),
             "rail" => self.toggle_rail(cx),
             "font" => {
@@ -2530,5 +2570,145 @@ impl GravityNotes {
             }
         })
         .detach();
+    }
+}
+
+
+impl GravityNotes {
+    /// Export every note + attachment in the workspace as a `.md` zip (the original's
+    /// "Export all notes…"): a native save dialog, then the transfer runs on the background pool.
+    pub fn export_notes(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let store = Arc::clone(&active.store);
+        let directory = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        let receiver = cx.prompt_for_new_path(
+            &directory,
+            Some(gn_core::storage::transfer::DEFAULT_EXPORT_FILENAME),
+        );
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let chosen = match receiver.await {
+                Ok(Ok(Some(path))) => Some(path),
+                Ok(Ok(None)) => None,
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |this, cx| this.toast(error.to_string(), cx));
+                    None
+                }
+                Err(_) => None,
+            };
+            let Some(path) = chosen else {
+                return;
+            };
+            let store = Arc::clone(&store);
+            let exported = cx
+                .background_executor()
+                .spawn(async move {
+                    gn_core::storage::transfer::export_notes_to_path(store.as_ref(), path)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match exported {
+                Ok(count) => this.toast(format!("Exported {count} notes"), cx),
+                Err(error) => this.toast(format!("Export failed: {error}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Import `.md` files (or a previously exported zip) into the workspace.
+    pub fn import_notes(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let store = Arc::clone(&active.store);
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import notes".into()),
+        });
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let paths = match receiver.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) => return,
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |this, cx| this.toast(error.to_string(), cx));
+                    return;
+                }
+                Err(_) => return,
+            };
+            if paths.is_empty() {
+                return;
+            }
+            let store = Arc::clone(&store);
+            let imported = cx
+                .background_executor()
+                .spawn(async move {
+                    gn_core::storage::transfer::import_notes_from_paths(store.as_ref(), &paths)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match imported {
+                Ok(count) => {
+                    this.toast(format!("Imported {count} notes"), cx);
+                    this.load_snapshot_with_window(cx);
+                    this.load_corpus(cx);
+                }
+                Err(error) => this.toast(format!("Import failed: {error}"), cx),
+            });
+        })
+        .detach();
+    }
+}
+
+
+impl GravityNotes {
+    /// Called from the window's close interception: flush pending edits synchronously.
+    ///
+    /// Returns `false` to keep the window open when the buffer could not be saved (an unresolved
+    /// conflict, a write failure) — the original stops the close in the same situation so a
+    /// half-typed note is never silently dropped. A dirty buffer is written *synchronously* here
+    /// because the window (and the async executor's chance to run) is about to go away.
+    pub fn flush_before_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(session) = &self.session else {
+            return true;
+        };
+        if session.conflict.is_some() {
+            self.toast(
+                "Resolve the conflict before closing: the note changed on disk.",
+                cx,
+            );
+            return false;
+        }
+        if !session.dirty {
+            return true;
+        }
+        let Some(active) = &self.active else {
+            return true;
+        };
+        let id = session.meta.id.clone();
+        let content = session.content.clone();
+        let base = session.base_updated_at;
+        let canonical = match gn_core::note_text::write_note_content(&id, &content) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                self.toast(error, cx);
+                return false;
+            }
+        };
+        match active.store.save(&id, &canonical, base) {
+            Ok(meta) => {
+                if let Some(session) = &mut self.session {
+                    session.base_updated_at = meta.updated_at.unwrap_or(0);
+                    session.dirty = false;
+                }
+                true
+            }
+            Err(error) => {
+                self.toast(format!("Could not save before closing: {error}"), cx);
+                false
+            }
+        }
     }
 }

@@ -42,8 +42,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, IntoElement, SharedString, StyledText,
-    TextRun, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Div, ElementId, IntoElement, SharedString, StyledText, TextRun,
+    Window, div, prelude::*, px,
 };
 
 use gn_core::types::NoteMeta;
@@ -217,7 +217,9 @@ pub fn snippet_spans(text: &str, needle: &str) -> Vec<SnippetSpan> {
 /// Extract every note's `[[wiki links]]` once, the precomputed index
 /// [`wiki_links::build_backlink_index`] takes (`useCorpus`'s warm `linksById`). Cache it across
 /// corpus changes that don't touch a link, exactly like the original hook.
-pub fn wiki_link_index(content_by_id: &HashMap<String, String>) -> HashMap<String, Vec<WikiLinkRef>> {
+pub fn wiki_link_index(
+    content_by_id: &HashMap<String, String>,
+) -> HashMap<String, Vec<WikiLinkRef>> {
     content_by_id
         .iter()
         .map(|(id, body)| (id.clone(), wiki_links::extract_wiki_links(body)))
@@ -264,7 +266,11 @@ fn debug_expanded_requested() -> bool {
     #[cfg(debug_assertions)]
     {
         std::env::var("GN_DEBUG")
-            .map(|script| script.split(',').any(|command| command.trim() == "backlinks"))
+            .map(|script| {
+                script
+                    .split(',')
+                    .any(|command| command.trim() == "backlinks")
+            })
             .unwrap_or(false)
     }
     #[cfg(not(debug_assertions))]
@@ -319,9 +325,11 @@ pub fn render(
         .px(px(EDITOR_GUTTER))
         .cursor_pointer()
         .font_family(tokens::UI_FONT)
-        .on_click(move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-            on_toggle(event, window, cx)
-        })
+        .on_click(
+            move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                on_toggle(event, window, cx)
+            },
+        )
         .child(
             div()
                 .flex_none()
@@ -434,9 +442,11 @@ fn source_row(
         .w_full()
         .min_w_0()
         .cursor_pointer()
-        .on_click(move |_event: &ClickEvent, window: &mut Window, cx: &mut App| {
-            on_open(&title_id, window, cx)
-        })
+        .on_click(
+            move |_event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                on_open(&title_id, window, cx)
+            },
+        )
         .hover(move |this| this.underline())
         .child(
             div()
@@ -490,12 +500,7 @@ fn source_row(
 }
 
 /// One `.backlinks__context` line: 12/16 text-3, with the target washed in the accent 30% token.
-fn context_line(
-    theme: &Theme,
-    id: ElementId,
-    context: &str,
-    highlight: &str,
-) -> AnyElement {
+fn context_line(theme: &Theme, id: ElementId, context: &str, highlight: &str) -> AnyElement {
     let font = gpui::font(tokens::UI_FONT);
     let runs: Vec<TextRun> = snippet_spans(context, highlight)
         .into_iter()
@@ -541,9 +546,7 @@ pub enum ResolvedNoteIcon {
 pub fn is_component_name(value: &str) -> bool {
     let mut chars = value.chars();
     match chars.next() {
-        Some(first) if first.is_ascii_alphabetic() => {
-            chars.all(|ch| ch.is_ascii_alphanumeric())
-        }
+        Some(first) if first.is_ascii_alphabetic() => chars.all(|ch| ch.is_ascii_alphanumeric()),
         _ => false,
     }
 }
@@ -675,7 +678,10 @@ mod tests {
     fn match_ranges_finds_every_case_insensitive_occurrence() {
         let text = "Release notes and release NOTES";
         assert_eq!(match_ranges(text, "notes"), vec![8..13, 26..31]);
-        assert_eq!(match_ranges("nothing here", "missing"), Vec::<Range<usize>>::new());
+        assert_eq!(
+            match_ranges("nothing here", "missing"),
+            Vec::<Range<usize>>::new()
+        );
         assert_eq!(match_ranges("anything", ""), Vec::<Range<usize>>::new());
         assert_eq!(match_ranges("", "anything"), Vec::<Range<usize>>::new());
     }
@@ -690,7 +696,10 @@ mod tests {
     fn match_ranges_drops_matches_when_lowercasing_shifts_offsets() {
         // 'İ' lowercases to a longer sequence: the byte offsets in the original string no longer
         // line up, so the helper must skip the match instead of slicing inside a character.
-        assert_eq!(match_ranges("İstanbul plan", "plan"), Vec::<Range<usize>>::new());
+        assert_eq!(
+            match_ranges("İstanbul plan", "plan"),
+            Vec::<Range<usize>>::new()
+        );
         // A match unsupported by the lowercased copy stays safe: no range lands mid-char.
         for range in match_ranges("İstanbul plan", "istanbul") {
             assert!("İstanbul plan".is_char_boundary(range.start));
@@ -705,9 +714,21 @@ mod tests {
         assert_eq!(
             spans,
             vec![
-                SnippetSpan { start: 0, end: 6, matched: false },
-                SnippetSpan { start: 6, end: 12, matched: true },
-                SnippetSpan { start: 12, end: 23, matched: false },
+                SnippetSpan {
+                    start: 0,
+                    end: 6,
+                    matched: false
+                },
+                SnippetSpan {
+                    start: 6,
+                    end: 12,
+                    matched: true
+                },
+                SnippetSpan {
+                    start: 12,
+                    end: 23,
+                    matched: false
+                },
             ]
         );
         // Spans are contiguous and cover every byte.
@@ -724,11 +745,19 @@ mod tests {
         assert!(snippet_spans("", "Target").is_empty());
         assert_eq!(
             snippet_spans("plain context", "Target"),
-            vec![SnippetSpan { start: 0, end: 13, matched: false }]
+            vec![SnippetSpan {
+                start: 0,
+                end: 13,
+                matched: false
+            }]
         );
         assert_eq!(
             snippet_spans("plain context", ""),
-            vec![SnippetSpan { start: 0, end: 13, matched: false }]
+            vec![SnippetSpan {
+                start: 0,
+                end: 13,
+                matched: false
+            }]
         );
     }
 
@@ -822,14 +851,16 @@ mod tests {
         ];
         let content_by_id = corpus(&[
             ("Inbox.md", "Try [[SQL Performance Notes]] for the plan."),
-            ("Work/Weekly Review.md", "Read [[SQL Performance Notes]] before Friday."),
-            ("Learning/SQL Performance Notes.md", "self [[SQL Performance Notes]] is ignored"),
+            (
+                "Work/Weekly Review.md",
+                "Read [[SQL Performance Notes]] before Friday.",
+            ),
+            (
+                "Learning/SQL Performance Notes.md",
+                "self [[SQL Performance Notes]] is ignored",
+            ),
         ]);
-        let backlinks = backlinks_for(
-            &notes,
-            &content_by_id,
-            "Learning/SQL Performance Notes.md",
-        );
+        let backlinks = backlinks_for(&notes, &content_by_id, "Learning/SQL Performance Notes.md");
         let ids: Vec<&str> = backlinks
             .iter()
             .map(|source| source.note.id.as_str())

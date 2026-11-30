@@ -122,11 +122,11 @@ pub fn build(
     let library = MenuItems::new()
         .item(
             MenuItemData::new("Export all notes…").icon("export"),
-            todo("Export all notes… lands with the transfer pipeline"),
+            action(|this, _, cx| this.export_notes(cx)),
         )
         .item(
             MenuItemData::new("Import text files…").icon("import"),
-            todo("Import text files… lands with the transfer pipeline"),
+            action(|this, _, cx| this.import_notes(cx)),
         )
         .item(
             MenuItemData::new("Manage attachments…").icon("paperclip"),
