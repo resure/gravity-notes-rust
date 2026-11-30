@@ -29,11 +29,12 @@
 //! * No syntax highlighting in fenced code (the original loads highlight.js); the block keeps its
 //!   grey wash, mono face and metrics.
 //! * Images render as placeholders — image loading from the attachment store lands separately.
-//! * Inline `sup`/`sub`/`code` need per-run font sizes, which gpui's text runs do not carry. Blocks
-//!   containing `sup`/`sub` are laid out as a wrapping run row so those get their smaller size and
-//!   baseline shift; every other block uses one shaped `StyledText`, which wraps exactly like the
-//!   browser across style boundaries. Inline `code` in that common path keeps the body size (mono
-//!   face + grey wash) instead of `0.875em`; the fenced-code block does use the smaller size.
+//! * Inline `code` / `sup` / `sub` need per-run font sizes, which gpui's shaped text runs do not
+//!   carry. Blocks that contain any of them are laid out as a wrapping row of per-run elements
+//!   (`inline_run_row`): prose is split at word boundaries so flex wrapping stays greedy like the
+//!   browser, inline code becomes a padded/rounded chip, and sup/sub get their own size and
+//!   baseline. Every other block uses one shaped `StyledText`, which wraps exactly like the browser
+//!   across style boundaries.
 //! * A YFM note without a quoted title gets the English kind label ("Warning"), not the original's
 //!   Russian autotitle: `@diplodoc/transform` defaults its autotitles to Russian and the app never
 //!   passes a `lang`, so the original preview shows "Важно" over `{% note warning %}`.
@@ -108,6 +109,18 @@ const CODE_PADDING: f32 = 16.0;
 const CODE_RADIUS: f32 = 4.0;
 const CODE_SIZE_FACTOR: f32 = 0.875;
 const CODE_LINE_FACTOR: f32 = 1.2;
+/// Inline code chip (`.yfm code`): `padding: 0.1em 0.4em 0.15em`, `border-radius: 4px`, painted in
+/// `--yfm-inline-code-background` (= `--bg-selected`). The padding is `em` of the CODE size, which
+/// is what makes the chip a pill around a smaller mono run.
+const CODE_CHIP_PAD_X: f32 = 0.4;
+const CODE_CHIP_PAD_TOP: f32 = 0.1;
+const CODE_CHIP_PAD_BOTTOM: f32 = 0.15;
+const CODE_CHIP_RADIUS: f32 = 4.0;
+/// `sup`/`sub` are small and shifted off the line's baseline; `line-height: 0` in YFM keeps them
+/// from growing the line box, which the row layout emulates by keeping every item `line` tall.
+const SCRIPT_SIZE_FACTOR: f32 = 0.72;
+const SUP_LIFT: f32 = 0.12;
+const SUB_DROP: f32 = 0.12;
 /// Table chrome (YFM `base.css`): 1px hairline, 8px radius, 10×20 cell padding.
 const TABLE_BORDER: f32 = 1.0;
 const TABLE_RADIUS: f32 = 8.0;
@@ -208,12 +221,14 @@ pub fn render(theme: &Theme, markdown: &str, mode: PreviewMode, cx: &App) -> Any
             // user picked `unlimited` (the table then keeps its intrinsic width and the column
             // clips it, like a narrow pane in the original).
             let available = column.map(|width| width - 2.0 * GUTTER);
+            let family = reader_family(cx, theme.editor_font);
+            let mono = mono_family(cx);
+            let body_size = theme.editor_font.size();
+            let body_face = face_metrics(cx, &family, body_size, FontWeight::NORMAL);
+            let code_face =
+                face_metrics(cx, &mono, body_size * CODE_SIZE_FACTOR, FontWeight::NORMAL);
             let preview = Preview::new(
-                theme,
-                &blocks,
-                available,
-                reader_family(cx, theme.editor_font),
-                mono_family(cx),
+                theme, &blocks, available, family, mono, body_face, code_face,
             );
             let children = preview.render_range(&blocks, 0..blocks.len(), 0, true, cx);
             root.children(children).into_any_element()
@@ -239,6 +254,10 @@ struct Preview<'a> {
     list_gap: f32,
     family: SharedString,
     mono: SharedString,
+    /// Body face ascent/descent at [`Preview::body`] size, and the monospace face's at the fenced
+    /// code size — used to sit an inline-code chip's text on the body's baseline.
+    body_face: FaceMetrics,
+    code_face: FaceMetrics,
     numbers: BTreeMap<String, ListNumber>,
     /// Numbered-list markers, already spelled the way the preview draws them: YFM's ordered lists
     /// count hierarchically (`2.1. `), unlike the editor's flat per-depth numbers (`2. `).
@@ -260,6 +279,8 @@ impl<'a> Preview<'a> {
         table_width: Option<f32>,
         family: SharedString,
         mono: SharedString,
+        body_face: FaceMetrics,
+        code_face: FaceMetrics,
     ) -> Self {
         let font = theme.editor_font;
         let body = font.size();
@@ -272,6 +293,8 @@ impl<'a> Preview<'a> {
             list_gap: font.list_gap(),
             family,
             mono,
+            body_face,
+            code_face,
             markers: numbered_markers(blocks),
             numbers: block_model::list_numbers(blocks),
             table_width,
@@ -1011,9 +1034,12 @@ impl<'a> Preview<'a> {
         self.inline_doc_at(&doc, size, line, color, weight)
     }
 
-    /// Shape one inline doc at the given face/size. Blocks with `sup`/`sub` take the per-run layout
-    /// (`inline_rich_row`) because those need a different size and baseline; everything else is a
-    /// single [`StyledText`], which wraps across run boundaries exactly like the browser.
+    /// Shape one inline doc at the given face/size.
+    ///
+    /// Almost every block is a single [`StyledText`], which wraps across style boundaries exactly
+    /// like the browser. A block that mixes in something shaped text cannot express — a padded
+    /// inline-code chip, or a `sup`/`sub` at another size and baseline — takes the per-run row
+    /// layout instead ([`Preview::inline_run_row`]).
     fn inline_doc_at(
         &self,
         doc: &InlineDoc,
@@ -1025,8 +1051,12 @@ impl<'a> Preview<'a> {
         if doc.runs.is_empty() {
             return div().into_any_element();
         }
-        if doc.runs.iter().any(|run| run.marks.sup || run.marks.sub) {
-            return self.inline_rich_row(doc, size, line, color, weight);
+        if doc
+            .runs
+            .iter()
+            .any(|run| run.marks.code || run.marks.sup || run.marks.sub)
+        {
+            return self.inline_run_row(doc, size, line, color, weight);
         }
         let (text, runs) = self.text_runs(doc, color, weight);
         if text.is_empty() {
@@ -1061,56 +1091,84 @@ impl<'a> Preview<'a> {
             if display.is_empty() {
                 continue;
             }
-            let style = resolve_style(run, self.theme);
-            let mut font = gpui::font(self.family.clone());
-            font.weight = if run.marks.bold {
-                FontWeight::BOLD
-            } else {
-                weight
-            };
-            if run.marks.italic {
-                font.style = FontStyle::Italic;
-            }
-            if run.marks.code || run.marks.samp {
-                font.family = self.mono.clone();
-            }
-            let mut run_color = run_color(run, &style, self.theme, color);
-            let mut background = style.background;
-            if run.marks.code {
-                // `.yfm code { background: var(--bg-selected) }`; a link keeps its own colour
-                // (`.yfm a code { color: inherit }`).
-                background = Some(self.theme.bg_selected);
-                if run.marks.link.is_none() {
-                    run_color = self.theme.text_1;
-                }
-            }
             text.push_str(&display);
-            runs.push(TextRun {
-                len: display.len(),
-                font,
-                color: run_color,
-                background_color: background,
-                // YFM strips the underline from links (`.yfm a { text-decoration: none }`); only an
-                // explicit `<u>` / `<ins>` mark draws one in the preview.
-                underline: run.marks.underline.then(|| UnderlineStyle {
-                    color: Some(run_color),
-                    thickness: px(1.0),
-                    wavy: false,
-                }),
-                strikethrough: run.marks.strike.then(|| StrikethroughStyle {
-                    color: Some(run_color),
-                    thickness: px(1.0),
-                }),
-            });
+            runs.push(self.text_run(run, &display, color, weight));
         }
         (text.into(), runs)
     }
 
-    /// The fallback layout for docs with `sup`/`sub`: every run is its own text element at its own
-    /// size, in a wrapping row, so a superscript can shrink and lift. Wrapping then happens at run
-    /// boundaries (a plain run still wraps internally), which is the right trade for the rare
-    /// paragraph that carries a footnote marker.
-    fn inline_rich_row(
+    /// How one run paints: the face (family/weight/style), ink colour, background wash and the two
+    /// decorations. Shared by the shaped path and the per-run row so the two cannot drift.
+    fn run_paint(&self, run: &Run, color: Hsla, weight: FontWeight) -> RunPaint {
+        let style = resolve_style(run, self.theme);
+        let mut font = gpui::font(self.family.clone());
+        font.weight = if run.marks.bold {
+            FontWeight::BOLD
+        } else {
+            weight
+        };
+        if run.marks.italic {
+            font.style = FontStyle::Italic;
+        }
+        if run.marks.code || run.marks.samp {
+            font.family = self.mono.clone();
+        }
+        let mut run_color = run_color(run, &style, self.theme, color);
+        let mut background = style.background;
+        if run.marks.code {
+            // `.yfm code { background: var(--bg-selected) }`; a link keeps its own colour
+            // (`.yfm a code { color: inherit }`).
+            background = Some(self.theme.bg_selected);
+            if run.marks.link.is_none() {
+                run_color = self.theme.text_1;
+            }
+        }
+        RunPaint {
+            font,
+            color: run_color,
+            background,
+            underline: run.marks.underline,
+            strike: run.marks.strike,
+        }
+    }
+
+    /// One gpui [`TextRun`] for `text`, which must be a slice of this run's display text.
+    fn text_run(&self, run: &Run, text: &str, color: Hsla, weight: FontWeight) -> TextRun {
+        let paint = self.run_paint(run, color, weight);
+        TextRun {
+            len: text.len(),
+            font: paint.font,
+            color: paint.color,
+            background_color: paint.background,
+            // YFM strips the underline from links (`.yfm a { text-decoration: none }`); only an
+            // explicit `<u>` / `<ins>` mark draws one in the preview.
+            underline: paint.underline.then(|| UnderlineStyle {
+                color: Some(paint.color),
+                thickness: px(1.0),
+                wavy: false,
+            }),
+            strikethrough: paint.strike.then(|| StrikethroughStyle {
+                color: Some(paint.color),
+                thickness: px(1.0),
+            }),
+        }
+    }
+
+    /// The body face's ascent/descent scaled to `size` (font metrics are linear in px, so a heading's
+    /// row can align a chip against its own baseline).
+    fn body_face_at(&self, size: f32) -> FaceMetrics {
+        self.body_face.scaled(size / self.body)
+    }
+
+    /// The monospace face's ascent/descent at the code size for a block set at `size`.
+    fn code_face_at(&self, size: f32) -> FaceMetrics {
+        self.code_face.scaled(size / self.body)
+    }
+
+    /// The per-run row: prose split into word-sized flex items, inline code as chips, `sup`/`sub` as
+    /// small shifted items. Fixed item heights (`line`) make every wrapped line exactly one body
+    /// line tall, and the greedy flex wrap keeps line breaks close to the browser's.
+    fn inline_run_row(
         &self,
         doc: &InlineDoc,
         size: f32,
@@ -1121,7 +1179,6 @@ impl<'a> Preview<'a> {
         let mut row = div()
             .flex()
             .flex_wrap()
-            .items_baseline()
             .w_full()
             .whitespace_normal()
             .text_size(px(size))
@@ -1132,62 +1189,218 @@ impl<'a> Preview<'a> {
             if display.is_empty() {
                 continue;
             }
-            let style = resolve_style(run, self.theme);
-            let smaller = if run.marks.sup || run.marks.sub {
-                0.72
-            } else if run.marks.code || run.marks.samp {
-                CODE_SIZE_FACTOR
-            } else {
-                1.0
-            };
-            let mut font = gpui::font(self.family.clone());
-            font.weight = if run.marks.bold {
-                FontWeight::BOLD
-            } else {
-                weight
-            };
-            if run.marks.italic {
-                font.style = FontStyle::Italic;
-            }
-            if run.marks.code || run.marks.samp {
-                font.family = self.mono.clone();
-            }
-            let mut run_color = run_color(run, &style, self.theme, color);
-            let mut background = style.background;
             if run.marks.code {
-                background = Some(self.theme.bg_selected);
-                if run.marks.link.is_none() {
-                    run_color = self.theme.text_1;
+                // A chip is atomic (`Seq Scan` must not break between its words); only a hard line
+                // break splits it.
+                for (index, part) in display.split('\n').enumerate() {
+                    if index > 0 {
+                        row = row.child(row_line_break());
+                    }
+                    if !part.is_empty() {
+                        row = row.child(self.code_chip(part, run, size, line, color, weight));
+                    }
+                }
+            } else if run.marks.sup || run.marks.sub {
+                for (index, part) in display.split('\n').enumerate() {
+                    if index > 0 {
+                        row = row.child(row_line_break());
+                    }
+                    if !part.is_empty() {
+                        row = row.child(self.script_item(part, run, size, line, color, weight));
+                    }
+                }
+            } else {
+                for chunk in prose_chunks(&display) {
+                    row = match chunk {
+                        ProseChunk::Word(word) => {
+                            row.child(self.prose_item(word, run, line, color, weight))
+                        }
+                        ProseChunk::Break => row.child(row_line_break()),
+                    };
                 }
             }
-            let text_run = TextRun {
-                len: display.len(),
-                font,
-                color: run_color,
-                background_color: background,
-                underline: run.marks.underline.then(|| UnderlineStyle {
-                    color: Some(run_color),
-                    thickness: px(1.0),
-                    wavy: false,
-                }),
-                strikethrough: run.marks.strike.then(|| StrikethroughStyle {
-                    color: Some(run_color),
-                    thickness: px(1.0),
-                }),
-            };
-            let mut cell = div()
-                .min_w_0()
-                .text_size(px(size * smaller))
-                .child(StyledText::new(SharedString::from(display)).with_runs(vec![text_run]));
-            if run.marks.sup {
-                cell = cell.relative().top(px(-size * 0.32));
-            } else if run.marks.sub {
-                cell = cell.relative().top(px(size * 0.14));
-            }
-            row = row.child(cell);
         }
         row.into_any_element()
     }
+
+    /// One word (with its trailing space) of prose, as a fixed-height flex item (the row supplies
+    /// the text size and leading).
+    fn prose_item(
+        &self,
+        text: &str,
+        run: &Run,
+        line: f32,
+        color: Hsla,
+        weight: FontWeight,
+    ) -> AnyElement {
+        div()
+            .h(px(line))
+            .child(
+                StyledText::new(SharedString::from(text.to_string()))
+                    .with_runs(vec![self.text_run(run, text, color, weight)]),
+            )
+            .into_any_element()
+    }
+
+    /// `sup`/`sub`: the same family at `0.72em`, shifted off the computed body baseline (YFM's
+    /// `line-height: 0` is emulated by keeping the item `line` tall, so the line box does not grow).
+    fn script_item(
+        &self,
+        text: &str,
+        run: &Run,
+        size: f32,
+        line: f32,
+        color: Hsla,
+        weight: FontWeight,
+    ) -> AnyElement {
+        let script_size = size * SCRIPT_SIZE_FACTOR;
+        let delta = baseline_of(line, self.body_face_at(size))
+            - baseline_of(line, self.body_face_at(script_size));
+        let offset = if run.marks.sup {
+            -delta - size * SUP_LIFT
+        } else {
+            delta + size * SUB_DROP
+        };
+        div()
+            .h(px(line))
+            .relative()
+            .top(px(offset))
+            .child(
+                div().text_size(px(script_size)).child(
+                    StyledText::new(SharedString::from(text.to_string()))
+                        .with_runs(vec![self.text_run(run, text, color, weight)]),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// Inline code as the preview's chip: mono at `0.875em`, `--bg-selected` wash, 4px radius and
+    /// the stylesheet's `0.1em / 0.4em / 0.15em` padding. The chip's text is lifted onto the body
+    /// baseline with the measured font metrics, so the pill sits centred on the text line rather
+    /// than enlarging it.
+    fn code_chip(
+        &self,
+        text: &str,
+        run: &Run,
+        size: f32,
+        line: f32,
+        color: Hsla,
+        weight: FontWeight,
+    ) -> AnyElement {
+        let chip_size = size * CODE_SIZE_FACTOR;
+        let face = self.code_face_at(size);
+        let pad_x = chip_size * CODE_CHIP_PAD_X;
+        let pad_top = chip_size * CODE_CHIP_PAD_TOP;
+        let pad_bottom = chip_size * CODE_CHIP_PAD_BOTTOM;
+        // Where the pill has to start so that its text's baseline lands on the body's baseline.
+        let offset = baseline_of(line, self.body_face_at(size)) - pad_top - face.ascent;
+        let mut text_run = self.text_run(run, text, color, weight);
+        // The pill paints the wash; the run must not paint a second rectangle over it.
+        text_run.background_color = None;
+        div()
+            .h(px(line))
+            .child(
+                div()
+                    .mt(px(offset))
+                    .px(px(pad_x))
+                    .pt(px(pad_top))
+                    .pb(px(pad_bottom))
+                    .rounded(px(CODE_CHIP_RADIUS))
+                    .bg(self.theme.bg_selected)
+                    .text_size(px(chip_size))
+                    .line_height(px(face.ascent + face.descent))
+                    .child(
+                        StyledText::new(SharedString::from(text.to_string()))
+                            .with_runs(vec![text_run]),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// How a run paints, before it is turned into gpui [`TextRun`]s.
+struct RunPaint {
+    font: gpui::Font,
+    color: Hsla,
+    background: Option<Hsla>,
+    underline: bool,
+    strike: bool,
+}
+
+/// The ascent/descent of one face at one size, in px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FaceMetrics {
+    ascent: f32,
+    descent: f32,
+}
+
+impl FaceMetrics {
+    fn scaled(self, factor: f32) -> Self {
+        Self {
+            ascent: self.ascent * factor,
+            descent: self.descent * factor,
+        }
+    }
+}
+
+/// The baseline of a gpui line box: the font box is centred in `line`, so the baseline sits
+/// `(line - ascent - descent) / 2 + ascent` below the box top.
+fn baseline_of(line: f32, face: FaceMetrics) -> f32 {
+    (line - face.ascent - face.descent) / 2.0 + face.ascent
+}
+
+/// A zero-height full-width flex item: in a wrapping row it forces everything after it onto the
+/// next line, i.e. a hard line break.
+fn row_line_break() -> AnyElement {
+    div().w_full().h(px(0.0)).flex_none().into_any_element()
+}
+
+/// A chunk of prose for the per-run row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProseChunk<'a> {
+    /// A word plus the single space that follows it (so a flex line's width includes the gap that
+    /// precedes the next word, like the browser's line breaking). A run of spaces keeps its own
+    /// chunks.
+    Word(&'a str),
+    /// A hard line break (`<br>` → newline in the block html).
+    Break,
+}
+
+/// Split prose into row items at word boundaries and hard line breaks.
+fn prose_chunks(text: &str) -> Vec<ProseChunk<'_>> {
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    let mut index = 0usize;
+    while index < text.len() {
+        let ch = text[index..].chars().next().unwrap_or(' ');
+        match ch {
+            '\n' => {
+                if start < index {
+                    chunks.push(ProseChunk::Word(&text[start..index]));
+                }
+                chunks.push(ProseChunk::Break);
+                index += 1;
+                start = index;
+            }
+            ' ' => {
+                // Attach the space to the word on its left; a leading space (or the second of two)
+                // becomes its own chunk so it is not lost.
+                let end = index + 1;
+                if start < index {
+                    chunks.push(ProseChunk::Word(&text[start..end]));
+                } else {
+                    chunks.push(ProseChunk::Word(&text[index..end]));
+                }
+                index = end;
+                start = index;
+            }
+            _ => index += ch.len_utf8(),
+        }
+    }
+    if start < text.len() {
+        chunks.push(ProseChunk::Word(&text[start..]));
+    }
+    chunks
 }
 
 // ── Font resolution ────────────────────────────────────────────────────────────────────────
@@ -1203,16 +1416,19 @@ fn reader_family(cx: &App, font: EditorFont) -> SharedString {
 
 /// The preview's monospace face.
 ///
-/// The YFM stylesheet's `--yfm-font-family-monospace` starts at Menlo and so does the browser that
-/// renders the original preview; [`crate::theme::MONO_FONT`] names "SF Mono", which ships with
-/// Xcode rather than macOS and silently resolves to a proportional fallback here. So try the
-/// stylesheet's stack (and the app's own mono token) in order and remember the first face the
-/// machine actually has.
+/// YFM's `--yfm-font-family-monospace` starts at Menlo, and Chrome uses exactly that for fenced
+/// code and inline-code chips in the original preview, so Menlo is preferred here and the app's
+/// own mono token (`ui-monospace` → SF Mono) is the fallback. The first face the machine actually
+/// has is remembered: naming a missing family would otherwise silently resolve to a proportional
+/// fallback inside gpui (that is how code blocks used to render before this resolver existed).
 fn mono_family(cx: &App) -> SharedString {
     static MONO: OnceLock<SharedString> = OnceLock::new();
     MONO.get_or_init(|| {
         let available = cx.text_system().all_font_names();
-        const CANDIDATES: [&str; 5] = [MONO_FONT, "Menlo", "Monaco", "Consolas", "Andale Mono"];
+        // The YFM preview stack (`--yfm-font-family-monospace`) starts at Menlo, and that is what
+        // Chrome resolves for the code and inline-code chips in the reference; the app's own mono
+        // token (`ui-monospace` → SF Mono) is the fallback if Menlo is ever missing.
+        const CANDIDATES: [&str; 5] = ["Menlo", MONO_FONT, "Monaco", "Consolas", "Andale Mono"];
         for candidate in CANDIDATES {
             if available.iter().any(|name| name == candidate) {
                 return SharedString::new_static(candidate);
@@ -1221,6 +1437,21 @@ fn mono_family(cx: &App) -> SharedString {
         SharedString::new_static(MONO_FONT)
     })
     .clone()
+}
+
+/// The ascent/descent of `family` at `size`, from the text system's platform metrics — used to sit
+/// an inline-code chip's baseline on the surrounding body text's baseline.
+fn face_metrics(cx: &App, family: &SharedString, size: f32, weight: FontWeight) -> FaceMetrics {
+    let text_system = cx.text_system();
+    let mut font = gpui::font(family.clone());
+    font.weight = weight;
+    let font_id = text_system.resolve_font(&font);
+    FaceMetrics {
+        ascent: f32::from(text_system.ascent(font_id, px(size))),
+        // CoreText reports the descent as a negative offset; gpui's line layout uses its magnitude
+        // (`max(-metrics.descent)`) for the font box, so store the positive distance here too.
+        descent: f32::from(text_system.descent(font_id, px(size))).abs(),
+    }
 }
 
 // ── Inline text helpers ─────────────────────────────────────────────────────────────────────
@@ -1664,6 +1895,67 @@ mod tests {
         assert_eq!(html_line_breaks("a&lt;br&gt;b"), "a&lt;br&gt;b");
         assert_eq!(html_line_breaks("a<brigade>b"), "a<brigade>b");
         assert_eq!(html_line_breaks("no tags"), "no tags");
+    }
+
+    #[test]
+    fn prose_chunks_keep_word_gaps_and_hard_breaks() {
+        // A word keeps the space that follows it, so a wrapped line's width includes the gap.
+        assert_eq!(
+            prose_chunks("ask the planner."),
+            vec![
+                ProseChunk::Word("ask "),
+                ProseChunk::Word("the "),
+                ProseChunk::Word("planner.")
+            ]
+        );
+        // A hard break is its own item, and the words either side survive.
+        assert_eq!(
+            prose_chunks("runs\nacross two"),
+            vec![
+                ProseChunk::Word("runs"),
+                ProseChunk::Break,
+                ProseChunk::Word("across "),
+                ProseChunk::Word("two"),
+            ]
+        );
+        // Leading/repeated/trailing spaces are preserved as their own items.
+        assert_eq!(
+            prose_chunks(" a  b"),
+            vec![
+                ProseChunk::Word(" "),
+                ProseChunk::Word("a "),
+                ProseChunk::Word(" "),
+                ProseChunk::Word("b")
+            ]
+        );
+        assert_eq!(prose_chunks(""), Vec::<ProseChunk<'_>>::new());
+        assert_eq!(prose_chunks("\n"), vec![ProseChunk::Break]);
+        // Non-ASCII words are not split mid-character.
+        assert_eq!(
+            prose_chunks("привет мир"),
+            vec![ProseChunk::Word("привет "), ProseChunk::Word("мир")]
+        );
+    }
+
+    #[test]
+    fn line_box_baselines_centre_the_font_box() {
+        let face = FaceMetrics {
+            ascent: 10.0,
+            descent: 4.0,
+        };
+        // A perfectly fitting line puts the baseline at the ascent.
+        assert_eq!(baseline_of(14.0, face), 10.0);
+        // Loose leading is split evenly above and below the font box.
+        assert_eq!(baseline_of(24.0, face), 15.0);
+        // Scaling keeps the ratio, so a heading's row aligns a chip against its own baseline.
+        assert_eq!(
+            face.scaled(2.0),
+            FaceMetrics {
+                ascent: 20.0,
+                descent: 8.0
+            }
+        );
+        assert_eq!(baseline_of(48.0, face.scaled(2.0)), 30.0);
     }
 
     #[test]

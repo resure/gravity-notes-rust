@@ -129,6 +129,7 @@ fn search_field(
         .absolute()
         .left(px(left))
         .top(px((TOPBAR_HEIGHT - SEARCH_HEIGHT) / 2.0))
+        .key_context("SearchBox")
         .w(px(width))
         .h(px(SEARCH_HEIGHT))
         .flex()

@@ -834,7 +834,32 @@ impl BlockEditor {
             }
             return;
         }
-        let cursor = layout.point_to_cursor(local);
+        let mut cursor = layout.point_to_cursor(local);
+        // Divider / image / table blocks have no caret of their own in pass 1 (block selection is a
+        // pass-2 gesture): treat a click on one as a click on the nearest editable text, so the
+        // keyboard never ends up focused on a block that swallows every keystroke.
+        if !self
+            .document
+            .block(cursor.block)
+            .map(Block::is_editable)
+            .unwrap_or(false)
+        {
+            let fallback = self
+                .document
+                .previous_editable_block(cursor.block)
+                .map(|index| {
+                    let len = self.document.text_of_cached(index).len();
+                    Cursor::new(index, len)
+                })
+                .or_else(|| {
+                    self.document
+                        .next_editable_block(cursor.block)
+                        .map(|index| Cursor::new(index, 0))
+                });
+            if let Some(fallback) = fallback {
+                cursor = fallback;
+            }
+        }
         if event.click_count >= 3 {
             self.document.select_block_at(cursor.block);
         } else if event.click_count == 2 {
@@ -993,8 +1018,9 @@ impl EntityInputHandler for BlockEditor {
         Some(self.document.global_offset(start)..self.document.global_offset(end))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.document.unmark();
+        cx.notify();
     }
 
     fn replace_text_in_range(
@@ -1088,6 +1114,9 @@ impl Render for BlockEditor {
         let element = DocumentElement {
             editor: cx.entity(),
         };
+        // The editor owns its scrolling surface (the pane hands it the height left under the title,
+        // like the source editor): the document element's measured height becomes the scroll range.
+        // Scroll-into-view for the caret is a pass-2 item.
         div()
             .id("block-editor")
             .key_context("BlockEditor")
@@ -1096,6 +1125,9 @@ impl Render for BlockEditor {
             .w_full()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

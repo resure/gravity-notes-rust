@@ -135,6 +135,7 @@ pub fn render(
     .h_full();
 
     div()
+        .key_context("NoteList")
         .flex()
         .flex_col()
         .flex_shrink_0()

@@ -911,6 +911,8 @@ pub fn layout_document(
                     }
                     BlockType::Todo => {
                         if layout.checked {
+                            // `CheckIcon` is drawn with a white stroke whatever the theme does
+                            // (`icons.tsx`), so the tick is white, not the theme's paper ink.
                             layout.marker = Some(shape_single_line(
                                 cache,
                                 window,
@@ -920,7 +922,7 @@ pub fn layout_document(
                                 px(16.0),
                                 FontWeight(600.0),
                                 false,
-                                options.bg_paper,
+                                gpui::white(),
                                 ShapeTag::Marker,
                             ));
                         }

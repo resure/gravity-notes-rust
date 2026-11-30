@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use gn_core::metadata::order_notes;
+use gn_core::storage::watch::{FolderWatcher, watch_folder};
 use gn_core::storage::{FileSystemNoteStore, NoteStore};
 use gn_core::tree::{FolderDisclosureMode, FolderRow, build_folder_tree, notes_in_folder};
 use gn_core::types::{NoteMeta, NotesMetadata, OtherFile, SortMode};
@@ -201,6 +202,9 @@ pub struct GravityNotes {
     pub history_index: usize,
     /// Full-text search corpus (bodies + lowercased bodies), loaded after the workspace snapshot.
     pub corpus: Option<Corpus>,
+    /// The live folder watcher for the active workspace (external edits).
+    watcher: Option<FolderWatcher>,
+    _watch_task: Option<Task<()>>,
     /// An in-flight panel-divider drag (width is applied live, persisted on release).
     pub resizing: Option<PanelResize>,
     /// Row under the pointer, for the hover-revealed `⋯` affordances.
@@ -281,6 +285,8 @@ impl GravityNotes {
             history: Vec::new(),
             history_index: 0,
             corpus: None,
+            watcher: None,
+            _watch_task: None,
             resizing: None,
             hovered_note: None,
             hovered_folder: None,
@@ -457,6 +463,7 @@ impl GravityNotes {
         self.gate = GateState::Choosing;
 
         self.load_snapshot(cx);
+        self.start_watcher(cx);
     }
 
     /// Re-read the workspace listing + metadata + the last-open note.
@@ -1255,21 +1262,20 @@ impl Render for GravityNotes {
 /// Formatting helpers shared by the panes (timestamps, counts).
 pub mod format {
     /// `23:13` for today, `15.06.25` for an earlier date — the two shapes the note list uses.
+    /// Rendered in the machine's local time zone (the original uses the browser's `Date`).
     pub fn list_time(updated_at: Option<i64>) -> String {
+        use chrono::{Datelike, Local, TimeZone, Timelike};
         let Some(ms) = updated_at else {
             return String::new();
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        let then = ms;
-        let (y, m, d, hh, mm) = civil_from_ms(then);
-        let (now_y, now_m, now_d, _, _) = civil_from_ms(now);
-        if (y, m, d) == (now_y, now_m, now_d) {
-            format!("{hh:02}:{mm:02}")
+        let Some(then) = Local.timestamp_millis_opt(ms).single() else {
+            return String::new();
+        };
+        let now = Local::now();
+        if then.date_naive() == now.date_naive() {
+            format!("{:02}:{:02}", then.hour(), then.minute())
         } else {
-            format!("{d:02}.{m:02}.{:02}", y % 100)
+            format!("{:02}.{:02}.{:02}", then.day(), then.month(), then.year() % 100)
         }
     }
 
@@ -2388,5 +2394,133 @@ impl GravityNotes {
             });
             self.block_editor_style = Some(style_key);
         }
+    }
+}
+
+
+impl GravityNotes {
+    /// Start (or restart) the folder watcher for the active workspace.
+    ///
+    /// The watcher debounces backend-side and calls back on its own thread; events are marshalled
+    /// here through a channel and coalesced before a single UI update. Our own writes arrive as
+    /// events too, which `on_external_changes` filters by comparing the open note's baseline mtime.
+    pub fn start_watcher(&mut self, cx: &mut Context<Self>) {
+        self.watcher = None;
+        self._watch_task = None;
+        let Some(active) = &self.active else {
+            return;
+        };
+        let root = active.entry.path.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
+        let watcher = match watch_folder(std::path::Path::new(&root), move |paths| {
+            let _ = tx.send(paths);
+        }) {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                // Watching is a nicety: a folder the backend can't watch still edits fine.
+                eprintln!("gravity-notes: folder watcher unavailable: {error}");
+                return;
+            }
+        };
+        self.watcher = Some(watcher);
+        let this = cx.entity().downgrade();
+        let task = cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| loop {
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(220));
+            timer.await;
+            let mut batches: Vec<Vec<String>> = Vec::new();
+            while let Ok(paths) = rx.try_recv() {
+                batches.push(paths);
+            }
+            if batches.is_empty() {
+                continue;
+            }
+            let alive = this.update(cx, |this, cx| {
+                this.on_external_changes(batches, cx);
+            });
+            if alive.is_err() {
+                break;
+            }
+        });
+        self._watch_task = Some(task);
+    }
+
+    /// Coalesce one watcher tick: an empty batch means "refresh everything".
+    fn on_external_changes(&mut self, batches: Vec<Vec<String>>, cx: &mut Context<Self>) {
+        let refresh_all = batches.iter().any(|paths| paths.is_empty());
+        let mut paths: Vec<String> = Vec::new();
+        for batch in &batches {
+            for path in batch {
+                if !paths.contains(path) {
+                    paths.push(path.clone());
+                }
+            }
+        }
+        if self.active.is_none() {
+            return;
+        }
+        // Self-echo: the open note's own save moves its mtime to our baseline — ignore that path.
+        let open_id = self.session.as_ref().map(|session| session.meta.id.clone());
+        if let Some(open_id) = &open_id {
+            paths.retain(|path| path != open_id);
+        }
+        let touches_open_note = refresh_all
+            || open_id
+                .as_ref()
+                .is_some_and(|id| batches.iter().flatten().any(|path| path == id));
+        if refresh_all || !paths.is_empty() {
+            self.load_snapshot_with_window(cx);
+        }
+        if touches_open_note {
+            self.reload_open_note_if_clean(cx);
+        }
+    }
+
+    /// If the open note changed on disk and the buffer has no unsaved edits, swap in the disk copy.
+    /// A dirty buffer keeps its edits; the next save reports the conflict instead.
+    pub fn reload_open_note_if_clean(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let Some(session) = &self.session else {
+            return;
+        };
+        if session.dirty {
+            return;
+        }
+        let id = session.meta.id.clone();
+        let base = session.base_updated_at;
+        let store = Arc::clone(&active.store);
+        let this = cx.entity().downgrade();
+        let task = cx.background_executor().spawn(async move {
+            let mtime = store.stat(&id).ok().flatten();
+            if mtime.is_some_and(|mtime| mtime > base) {
+                store.get(&id).ok()
+            } else {
+                None
+            }
+        });
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let reloaded = task.await;
+            if let Some(note) = reloaded {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(session) = &mut this.session {
+                        if session.meta.id == note.meta.id && !session.dirty {
+                            session.content = note.content.clone();
+                            session.meta = note.meta.clone();
+                            session.base_updated_at = note.meta.updated_at.unwrap_or(0);
+                            // Re-seed the editors with the disk copy.
+                            this.block_editor = None;
+                            this.block_editor_note = None;
+                            this.source_editor = None;
+                            this.source_editor_note = None;
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
     }
 }

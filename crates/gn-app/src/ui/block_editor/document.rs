@@ -370,8 +370,14 @@ impl EditorDocument {
             return Cursor::default();
         }
         let block = cursor.block.min(self.blocks.len() - 1);
-        let len = self.text_of(block).len();
-        Cursor::new(block, cursor.offset.min(len))
+        let text = self.text_of(block);
+        let mut offset = cursor.offset.min(text.len());
+        // Byte offsets from outside (a test harness, a stale selection after an undo) may land inside
+        // a multi-byte character; every slice in this module needs a char boundary.
+        while offset > 0 && !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        Cursor::new(block, offset)
     }
 
     fn clamp_selection(&mut self, selection: Selection) -> Selection {

@@ -39,8 +39,14 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> AnyElemen
                 .map(|editor| editor.into_any_element())
                 .unwrap_or_else(|| div().into_any_element())
         };
+        // The editors centre their own text column; the title row must live in the same column
+        // so the title and the first body line share a left edge.
+        let mut title_column = div().flex().flex_col().w_full().mx_auto();
+        if let Some(max) = state.text_width().column() {
+            title_column = title_column.max_w(px(max));
+        }
         pane = pane
-            .child(title_row(state, cx))
+            .child(title_column.child(title_row(state, cx)))
             .when_some(conflict.clone(), |this, kind| {
                 this.child(conflict_banner(&theme, &kind, cx))
             })
