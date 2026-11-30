@@ -703,13 +703,13 @@ impl GravityNotes {
             return;
         };
         let store = Arc::clone(&active.store);
-        let parent = self
-            .ui
-            .new_file_folder
-            .as_str()
-            .strip_prefix('/')
-            .map(|path| path.to_string())
-            .unwrap_or_else(|| self.selected_folder.clone().unwrap_or_default());
+        let parent = match self.new_file_parent(true) {
+            Ok(parent) => parent,
+            Err(message) => {
+                self.toast(message, cx);
+                return;
+            }
+        };
         let this = cx.entity().downgrade();
         let task = cx.background_executor().spawn(async move {
             store.create(
@@ -1311,12 +1311,51 @@ mod tests {
 }
 
 impl GravityNotes {
+    /// Where a new note goes: Settings › New files (current folder / workspace root / a fixed
+    /// subfolder). An unavailable configured folder is an error, never a silent fallback.
+    pub fn new_file_parent(&self, for_search: bool) -> Result<String, String> {
+        let configured = self.ui.new_file_folder.trim();
+        let parent = match configured {
+            "" => {
+                if for_search {
+                    String::new()
+                } else {
+                    self.selected_folder.clone().unwrap_or_default()
+                }
+            }
+            "/" => String::new(),
+            path => path.trim_start_matches('/').to_string(),
+        };
+        if configured.is_empty() || configured == "/" {
+            return Ok(parent);
+        }
+        let exists = self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.folders.iter().any(|folder| folder == &parent));
+        if !exists {
+            return Err(format!(
+                "The new-file folder \u{201c}{parent}\u{201d} is unavailable. Pick another in Settings."
+            ));
+        }
+        Ok(parent)
+    }
+
     /// Create a note in the current scope and open it.
     pub fn new_note(&mut self, cx: &mut Context<Self>) {
+        if self.session.as_ref().is_some_and(|session| session.dirty) {
+            self.save_now(cx);
+        }
         let Some(active) = &self.active else {
             return;
         };
-        let parent = self.selected_folder.clone().unwrap_or_default();
+        let parent = match self.new_file_parent(false) {
+            Ok(parent) => parent,
+            Err(message) => {
+                self.toast(message, cx);
+                return;
+            }
+        };
         let store = Arc::clone(&active.store);
         let task = cx.background_executor().spawn(async move {
             store.create(
@@ -1981,6 +2020,9 @@ impl GravityNotes {
     }
 
     pub fn trash_open_note(&mut self, cx: &mut Context<Self>) {
+        if self.session.as_ref().is_some_and(|session| session.dirty) {
+            self.save_now(cx);
+        }
         let Some(active) = &self.active else {
             return;
         };

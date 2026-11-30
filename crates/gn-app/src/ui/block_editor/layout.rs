@@ -727,17 +727,17 @@ pub fn layout_document(
             image: None,
             checked: block.checked.unwrap_or(false),
             collapsed: block.collapsed.unwrap_or(false),
-            color: block.color.and_then(note_color_of),
-            background: block
-                .color
-                .filter(|color| color.is_background())
-                .and_then(note_color_of),
+            // `.block[data-color='red']` recolours the text; `red_background` only paints the wash,
+            // leaving the ink alone (see the two families of rules in `editor.css`).
+            color: block.color.filter(|color| !color.is_background()).and_then(note_color_of),
+            background: block.color.filter(|color| color.is_background()).and_then(note_color_of),
             list_number: input.list_number,
             heading_anchor: block
                 .heading_anchor
-                .as_ref()
-                .filter(|anchor| !anchor.trim().is_empty())
-                .map(|anchor| SharedString::from(anchor.trim().to_string())),
+                .as_deref()
+                .map(heading_anchor_label)
+                .filter(|anchor| !anchor.is_empty())
+                .map(SharedString::from),
         };
         let body_color = layout
             .color
@@ -778,7 +778,12 @@ pub fn layout_document(
                         ShapeTag::Caption,
                     ));
                 }
-                content_height = box_height + px(styles::IMAGE_MARGIN_Y * 2.0);
+                let caption_height = layout
+                    .caption
+                    .as_ref()
+                    .map(|caption| caption.height + px(6.0))
+                    .unwrap_or(px(0.0));
+                content_height = box_height + px(styles::IMAGE_MARGIN_Y * 2.0) + caption_height;
             }
             BlockType::Table => {
                 let table = block.table.clone().unwrap_or_default();
@@ -1073,6 +1078,26 @@ pub fn callout_icon(kind: Option<&str>) -> &'static str {
         "example" => "\u{1f4cb}",
         "quote" | "cite" => "\u{1f4ac}",
         _ => "\u{1f4a1}",
+    }
+}
+
+/// The text a heading's anchor control shows: `{#intro}` becomes `#intro` (AnchorEditor's
+/// `anchorIds` strips the braces).
+fn heading_anchor_label(anchor: &str) -> String {
+    let mut ids = Vec::new();
+    let mut rest = anchor;
+    while let Some(start) = rest.find("{#") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        ids.push(format!("#{}", &after[..end]));
+        rest = &after[end + 1..];
+    }
+    if ids.is_empty() {
+        anchor.trim().to_string()
+    } else {
+        ids.join(" ")
     }
 }
 

@@ -182,7 +182,7 @@ fn panel(
         .child(
             div()
                 .text_size(px(tokens::FS_TIME))
-                .line_height(px(15.0))
+                .line_height(px(tokens::LH_MENU))
                 .text_color(theme.text_3)
                 .child(title),
         );
