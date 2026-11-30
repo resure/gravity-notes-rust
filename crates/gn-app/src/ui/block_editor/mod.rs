@@ -26,9 +26,39 @@
 //! (typing, Backspace/Delete across blocks, Enter split + list continuation, Tab indent, ⌘⌫ delete
 //! block, undo/redo), Markdown-as-you-type for the simple prefixes, focus/IME (EntityInputHandler),
 //! mouse caret placement / drag selection / double-click word / to-do checkbox and toggle clicks.
-//! Deferred to pass 2: the slash menu, block-selection toolbar, drag/reorder handle UI, table cell
-//! editing, image resize/loading, wiki-link chips and `[[` picker, rich-HTML multiline paste, and
-//! the ⌘K link flow (all listed in `docs/BLOCK_EDITOR_DESIGN.md` staging).
+//! PASS 2a added the slash menu, the hover gutter + drag/reorder, the block-actions menu and the
+//! block selection toolbar.
+//!
+//! PASS 3 (this layer) adds the content-level interactions:
+//!
+//! * **images** — real `Attachments/…` pixels custom-painted through `ui::images`
+//!   (`loaded_render_image` + `fit_bounds` + `Window::paint_image`), click-to-zoom through
+//!   `ui::lightbox`, hover controls for expand / alt-text / replace, the slash menu's Image row
+//!   opening the native file picker, pasted bitmaps and Finder-dropped files stored in
+//!   `Attachments/` and inserted as image blocks;
+//! * **wiki links** — `[[Target]]` renders as a chip (`decorate.rs` maps the source text to the
+//!   shaped display text and back, hiding the brackets while the caret is elsewhere), broken
+//!   targets are muted/underlined, a click (or ⌘-click / ⌘↵) follows the link through the host's
+//!   `on_open_wiki` callback, and typing `[[` opens the ranked note picker (`wiki.rs`, rows +
+//!   "Create …") which inserts the literal `[[target]]`;
+//! * **the ⌘K link card** — wraps the selection in `[text](url)`, or edits/removes the link under
+//!   the caret, with an "Open" row that hands external URLs to the browser (`link.rs`);
+//! * **table basics** — clicking a cell paints a cell caret and routes typing there, Tab/Shift-Tab
+//!   walk cells, Enter moves down (appending a row at the end), ⌘Enter / ⌘⇧Enter insert a row /
+//!   column, and a hover toolbar (plus the add strips) adds/removes rows and columns and toggles
+//!   the header flags (`table.rs` + `EditorDocument`'s table ops).
+//!
+//! ## Verification hooks
+//!
+//! `GN_BLOCK_DEBUG` drives one deterministic state after the first layout so screenshots can show
+//! surfaces that otherwise need a pointer/keystroke (the normal UI paths remain the only way a user
+//! reaches them): the pass-1/2 values (`slash[:query]`, `blockmenu[:turn|:color]`,
+//! `toolbar[:start-end]`, `hover[:index]`, `drag[:root-target-edge]`) plus the pass-3 values
+//! `wikimenu[:query]`, `image[:alt]`, `table[:row-column]` and `linkeditor`. Pair it with
+//! `GN_DEBUG="theme:light,openid:<note id>"` to open the note first.
+//!
+//! Deferred still: image drag-resize, rich-HTML multiline paste, wiki-link tips for re-pointing
+//! without the keyboard, table-cell rich paste/IME, and syntax highlighting.
 
 pub mod decorate;
 pub mod document;
@@ -1210,7 +1240,7 @@ impl BlockEditor {
                             point(grid.left() - px(20.0), grid.top() - px(48.0)),
                             size(
                                 grid.size.width + px(40.0),
-                                grid.size.height + px(68.0),
+                                grid.size.height + px(96.0),
                             ),
                         );
                         envelope.contains(&local)
@@ -1747,7 +1777,10 @@ impl BlockEditor {
             return;
         };
         let Some(layout) = self.layout.clone() else {
-            // Wait for the first measured layout: menu anchors and selection bounds need it.
+            // Menu anchors and selection bounds need the first measured layout; ask for one more
+            // animation frame so the hook still applies in a headless/screenshot run (a static
+            // document otherwise has no reason to render again after its first layout).
+            _window.request_animation_frame();
             return;
         };
         if self.document.block_count() == 0 {
@@ -3694,7 +3727,15 @@ impl BlockEditor {
                 return false;
             }
         };
-        let text = self.table_cell_text(index, state.pos);
+        // An undo or toolbar action may have shrunk the grid under the saved cell address.
+        let pos = CellPos {
+            row: state.pos.row.min(shape.rows.saturating_sub(1)),
+            column: state.pos.column.min(shape.columns.saturating_sub(1)),
+        };
+        if pos != state.pos {
+            self.begin_table_edit(index, pos, state.cursor, cx);
+        }
+        let text = self.table_cell_text(index, pos);
         let caret = state.cursor.min(text.len());
 
         let set_caret = |editor: &mut Self, cursor: usize, cx: &mut Context<Self>| {
@@ -3714,17 +3755,17 @@ impl BlockEditor {
                 "enter" => {
                     let target = if shift {
                         self.document
-                            .insert_table_column_right(index, state.pos.column)
+                            .insert_table_column_right(index, pos.column)
                             .map(|column| CellPos {
-                                row: state.pos.row,
+                                row: pos.row,
                                 column,
                             })
                     } else {
                         self.document
-                            .insert_table_row_below(index, state.pos.row)
+                            .insert_table_row_below(index, pos.row)
                             .map(|pos| CellPos {
                                 row: pos.row,
-                                column: state.pos.column,
+                                column: pos.column,
                             })
                     };
                     if let Some(pos) = target {
@@ -3745,9 +3786,9 @@ impl BlockEditor {
             "tab" | "backtab" => {
                 let forward = key == "tab" && !shift;
                 let target = if forward {
-                    shape.next(state.pos)
+                    shape.next(pos)
                 } else {
-                    shape.previous(state.pos)
+                    shape.previous(pos)
                 };
                 match target {
                     Some(pos) => self.focus_table_cell(index, pos, TableFocusEdge::Start, cx),
@@ -3768,7 +3809,7 @@ impl BlockEditor {
                 true
             }
             "enter" => {
-                let target = shape.below(state.pos);
+                let target = shape.below(pos);
                 match target {
                     Some(pos) => self.focus_table_cell(index, pos, TableFocusEdge::Start, cx),
                     None => {
@@ -3800,9 +3841,9 @@ impl BlockEditor {
             }
             "up" | "down" => {
                 let target = if key == "up" {
-                    shape.above(state.pos)
+                    shape.above(pos)
                 } else {
-                    shape.below(state.pos)
+                    shape.below(pos)
                 };
                 match target {
                     Some(pos) => self.focus_table_cell(index, pos, TableFocusEdge::End, cx),
@@ -3820,14 +3861,14 @@ impl BlockEditor {
                 if caret == 0 {
                     return true;
                 }
-                if let Some(next) = self.document.backspace_table_cell(index, state.pos, caret) {
+                if let Some(next) = self.document.backspace_table_cell(index, pos, caret) {
                     set_caret(self, next, cx);
                     self.after_edit(cx);
                 }
                 true
             }
             "delete" => {
-                if let Some(next) = self.document.delete_forward_table_cell(index, state.pos, caret) {
+                if let Some(next) = self.document.delete_forward_table_cell(index, pos, caret) {
                     set_caret(self, next, cx);
                     self.after_edit(cx);
                 }

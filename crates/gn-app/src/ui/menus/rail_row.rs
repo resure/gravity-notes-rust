@@ -76,13 +76,23 @@ pub fn build(
                 )
                 .item(
                     MenuItemData::new("Rename").icon("pencil").hint(hint("f2")),
-                    todo("Renaming a folder lands with inline folder rename"),
+                    {
+                        let target = path_owned.clone();
+                        action(move |this, window, cx| {
+                            this.begin_rename_folder(target.clone(), window, cx);
+                        })
+                    },
                 )
                 .item(
                     MenuItemData::new("New subfolder")
                         .icon("folder-plus")
                         .hint(hint("n")),
-                    todo("New subfolder lands with inline folder naming"),
+                    {
+                        let target = path_owned.clone();
+                        action(move |this, window, cx| {
+                            this.begin_new_subfolder(target.clone(), window, cx);
+                        })
+                    },
                 )
                 .item(MenuItemData::new("Reveal in Finder").icon("folder-open"), {
                     let target = path_owned.clone();

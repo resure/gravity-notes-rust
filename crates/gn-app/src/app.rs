@@ -103,6 +103,15 @@ pub enum MobilePane {
     Editor,
 }
 
+/// Inline editing in the folder rail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderEdit {
+    /// Rename the folder at this path.
+    Rename(String),
+    /// Create a subfolder under this parent path (`""` = vault root).
+    New(String),
+}
+
 /// What a freshly opened window should show. The default request restores the last-used workspace
 /// and its sidecar's open note; an explicit workspace/note is used by "Open in New Window".
 #[derive(Clone, Default)]
@@ -231,6 +240,8 @@ pub struct GravityNotes {
     pub mobile_pane: MobilePane,
     /// Inline rename in the note list: the note being renamed, and the field's entity.
     pub renaming_note: Option<String>,
+    /// Inline editing in the folder rail (rename a folder or name a new subfolder).
+    pub folder_edit: Option<FolderEdit>,
     pub rename_input: Entity<TextInput>,
     /// A note this window should open once its workspace snapshot lands (new-window requests).
     pending_open_note: Option<String>,
@@ -307,6 +318,7 @@ impl GravityNotes {
             title_input,
             rename_input,
             renaming_note: None,
+            folder_edit: None,
             title_blur: None,
             save_generation: 0,
             search: String::new(),
@@ -1241,6 +1253,40 @@ impl Render for GravityNotes {
             self.search_focus_pending = false;
             let input = self.search_input.clone();
             let _ = input.update(cx, |input, cx| input.focus(window, cx));
+        }
+        // `GN_INLINE_EDIT=note` / `=folder:<path>` / `=newfolder:<parent>` drives the inline rename
+        // fields for screenshots (debug builds; the real paths are F2 and the context menus). It
+        // waits for the second session render: the first one is followed by the editor/title focus
+        // hand-off, which would blur and commit the field immediately.
+        #[cfg(debug_assertions)]
+        {
+            use std::sync::OnceLock;
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static DONE: OnceLock<()> = OnceLock::new();
+            static SESSION_RENDERS: AtomicU32 = AtomicU32::new(0);
+            if DONE.get().is_none()
+                && self.session.is_some()
+                && SESSION_RENDERS.fetch_add(1, Ordering::Relaxed) >= 1
+            {
+                if let Ok(request) = std::env::var("GN_INLINE_EDIT") {
+                    DONE.set(()).ok();
+                    match request.split_once(':') {
+                        Some(("folder", path)) if !path.is_empty() => {
+                            self.begin_rename_folder(path.to_string(), window, cx)
+                        }
+                        Some(("newfolder", parent)) => {
+                            self.begin_new_subfolder(parent.to_string(), window, cx)
+                        }
+                        _ => {
+                            if let Some(note_id) =
+                                self.session.as_ref().map(|s| s.meta.id.clone())
+                            {
+                                self.begin_rename_note(note_id, window, cx);
+                            }
+                        }
+                    }
+                }
+            }
         }
         let viewport = window.viewport_size();
         let theme = self.theme.clone();
@@ -2998,6 +3044,10 @@ impl GravityNotes {
 
     /// Commit the inline rename; no-ops when the title is unchanged or empty.
     pub fn commit_inline_rename(&mut self, cx: &mut Context<Self>) {
+        if self.folder_edit.is_some() {
+            self.commit_folder_edit(cx);
+            return;
+        }
         let Some(note_id) = self.renaming_note.clone() else {
             return;
         };
@@ -3054,8 +3104,161 @@ impl GravityNotes {
     }
 
     pub fn cancel_inline_rename(&mut self, cx: &mut Context<Self>) {
-        if self.renaming_note.take().is_some() {
+        let had = self.renaming_note.take().is_some() | self.folder_edit.take().is_some();
+        if had {
             cx.notify();
         }
     }
+
+    /// Begin renaming a folder in the rail.
+    pub fn begin_rename_folder(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = gn_core::note_text::basename(&path).to_string();
+        let input = self.rename_input.clone();
+        let _ = input.update(cx, |input, cx| input.set_text(name, cx));
+        self.renaming_note = None;
+        self.folder_edit = Some(FolderEdit::Rename(path));
+        self.open_menu = None;
+        let _ = input.update(cx, |input, cx| {
+            input.select_all(cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Begin naming a new subfolder under `parent` in the rail.
+    pub fn begin_new_subfolder(
+        &mut self,
+        parent: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.rename_input.clone();
+        let _ = input.update(cx, |input, cx| input.set_text("", cx));
+        self.renaming_note = None;
+        self.folder_edit = Some(FolderEdit::New(parent));
+        self.open_menu = None;
+        let _ = input.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn commit_folder_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.folder_edit.take() else {
+            return;
+        };
+        let name = self.rename_input.read(cx).content().trim().to_string();
+        let name = gn_core::note_text::sanitize_segment(&name);
+        if name.is_empty() {
+            cx.notify();
+            return;
+        }
+        let Some(active) = &self.active else {
+            return;
+        };
+        let store = Arc::clone(&active.store);
+        let this = cx.entity().downgrade();
+        let task = cx.background_executor().spawn(async move {
+            match edit {
+                FolderEdit::New(parent) => store.create_folder(&parent, &name).map(|_| None),
+                FolderEdit::Rename(path) => {
+                    let clean = gn_core::note_text::sanitize_segment(&name);
+                    let parent = gn_core::note_text::dirname(&path);
+                    let next = if parent.is_empty() {
+                        clean
+                    } else {
+                        format!("{parent}/{clean}")
+                    };
+                    if next == path {
+                        return Ok(None);
+                    }
+                    store.move_folder(&path, &next).map(|_| Some((path, next)))
+                }
+            }
+        });
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(moved) => {
+                    if let Some((old_path, new_path)) = moved {
+                        if let Some(active) = this.active.as_mut() {
+                            active.metadata = remap_metadata_prefix(
+                                &active.metadata,
+                                &old_path,
+                                &new_path,
+                            );
+                        }
+                        if this.selected_folder.as_deref()
+                            == Some(old_path.as_str())
+                        {
+                            this.selected_folder = Some(new_path.clone());
+                        }
+                        let depth = old_path.matches('/').count();
+                        this.expanded_folders = this
+                            .expanded_folders
+                            .iter()
+                            .map(|path| {
+                                if path == &old_path {
+                                    new_path.clone()
+                                } else if let Some(rest) =
+                                    path.strip_prefix(&format!("{old_path}/"))
+                                {
+                                    format!("{new_path}/{rest}")
+                                } else {
+                                    path.clone()
+                                }
+                            })
+                            .collect();
+                        let _ = depth;
+                    }
+                    this.load_snapshot_with_window(cx);
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.toast(error.to_string(), cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+
+/// Rewrite note ids under a renamed folder (`old/…` → `new/…`) in the metadata sidecar, so pins,
+/// icons, appearances, creation stamps and the open note survive a folder rename.
+fn remap_metadata_prefix(
+    metadata: &NotesMetadata,
+    old_path: &str,
+    new_path: &str,
+) -> NotesMetadata {
+    let prefix = format!("{old_path}/");
+    let map_id = |id: &str| -> String {
+        match id.strip_prefix(&prefix) {
+            Some(rest) => format!("{new_path}/{rest}"),
+            None => id.to_string(),
+        }
+    };
+    let mut next = metadata.clone();
+    next.pinned = next.pinned.iter().map(|id| map_id(id)).collect();
+    next.created = next
+        .created
+        .iter()
+        .map(|(id, at)| (map_id(id), *at))
+        .collect();
+    next.icons = next
+        .icons
+        .iter()
+        .map(|(id, icon)| (map_id(id), icon.clone()))
+        .collect();
+    next.appearances = next
+        .appearances
+        .iter()
+        .map(|(id, appearance)| (map_id(id), appearance.clone()))
+        .collect();
+    next.active = next.active.as_deref().map(map_id);
+    next
 }

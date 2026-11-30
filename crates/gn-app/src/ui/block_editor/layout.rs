@@ -1078,6 +1078,9 @@ pub fn decorated_runs(
                     options.link
                 };
                 text_run.color = if style.dim { options.text_3 } else { ink };
+                // The block model wraps `[[…]]` in a style-only wiki span, so the runs arrive
+                // underlined like a URL link; a chip is not underlined (only a broken one is).
+                text_run.underline = None;
                 if !chip.broken && !selected {
                     text_run.background_color = Some(options.chip_wash());
                 }

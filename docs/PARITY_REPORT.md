@@ -33,7 +33,7 @@ case-for-case (395 gn-core tests).
 | Light/dark/system theme + amber/blue/gray accents | yes | yes | OKLCH→sRGB tokens validated against the original's anti-flash constants |
 | System-theme live sync | yes | yes | window appearance observer |
 | Note list rows 48/64px, pinned first, sort modes, hover `⋯`, snippets, inline rename | yes | yes | measured ellipsis (gpui list quirk); F2 / row-menu Rename edit the row in place |
-| Folder rail tree, counts, pinned folders, Trash row, context menu | yes | yes | menus implemented |
+| Folder rail tree, counts, pinned folders, Trash row, context menu, inline folder rename / new subfolder | yes | yes | rail rows swap to the shared rename field (metadata ids remapped on a folder rename) |
 | Menus: orb / sort / note / row / rail (floating material, hairlines) | yes | yes | pixel-compared (orb within 1–2 device px) |
 | Dialogs: Settings, Shortcuts, About, Trash, Attachments, Move-to, Icon picker, Workspace switcher | yes | yes | `ui::dialogs`, live-committing settings; attachment manager rows show real cover-cropped thumbnails that open the lightbox |
 | Toasts | yes | yes | floating-material toast stack |

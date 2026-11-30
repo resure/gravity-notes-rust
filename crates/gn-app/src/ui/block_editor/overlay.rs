@@ -875,7 +875,7 @@ impl BlockEditor {
         let grid_right = f32::from(grid.right());
         // The toolbar sits entirely over the grid's horizontal span so the pointer can travel onto
         // it without leaving the table's hover envelope.
-        let width = (grid_right - grid_left).clamp(260.0, 460.0);
+        let width = (grid_right - grid_left).clamp(180.0, 460.0);
         let mut left = grid_right - width;
         left = left
             .max(grid_left)

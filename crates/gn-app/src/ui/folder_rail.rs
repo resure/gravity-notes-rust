@@ -28,6 +28,8 @@ pub fn render(
     let selected = state.selected_folder.clone();
     let expanded: HashSet<String> = state.expanded_folders.iter().cloned().collect();
     let all_count = state.active.as_ref().map(|a| a.notes.len()).unwrap_or(0);
+    let folder_edit = state.folder_edit.clone();
+    let rename_input = state.rename_input.clone();
 
     let mut items = div()
         .id("rail-scroll")
@@ -53,6 +55,10 @@ pub fn render(
         let depth = row.depth;
         let name = row.name.clone();
         let count = row.note_count + row.file_count;
+        let editing = folder_edit.as_ref().is_some_and(|edit| match edit {
+            crate::app::FolderEdit::Rename(path) => path == &row.path,
+            crate::app::FolderEdit::New(_) => false,
+        });
         let mut el = div()
             .id(gpui::ElementId::Name(format!("rail-row:{}", row.path).into()))
             .flex()
@@ -77,9 +83,11 @@ pub fn render(
                     }
                 }
             })
-            .on_click(cx.listener(move |this, _, _window, cx| {
-                this.select_folder(Some(path.clone()), cx);
-            }));
+            .when(!editing, |this| {
+                this.on_click(cx.listener(move |this, _, _window, cx| {
+                    this.select_folder(Some(path.clone()), cx);
+                }))
+            });
         let path_for_menu = row.path.clone();
         el = el.on_mouse_down(
             gpui::MouseButton::Right,
@@ -132,7 +140,13 @@ pub fn render(
         }
         el = el
             .child(glyph("folder", 15.0, if selected_here { row_theme.text_3 } else { row_theme.text_4 }))
-            .child(
+            .child(if editing {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(rename_input.clone())
+                    .into_any_element()
+            } else {
                 div()
                     .flex_1()
                     .min_w_0()
@@ -146,8 +160,9 @@ pub fn render(
                     } else {
                         row_theme.text_2
                     })
-                    .child(name),
-            );
+                    .child(name)
+                    .into_any_element()
+            });
         if count > 0 {
             el = el.child(
                 div()
@@ -158,7 +173,73 @@ pub fn render(
                     .child(count.to_string()),
             );
         }
+        let new_under_here = matches!(
+            folder_edit.as_ref(),
+            Some(crate::app::FolderEdit::New(parent)) if parent == &row.path
+        );
+        let depth_for_new = depth + 1;
         items = items.child(el);
+        if new_under_here {
+            let mut row = div()
+                .id("rail-new-subfolder")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.0))
+                .w(px(width - 16.0))
+                .h(px(ROW_HEIGHT))
+                .mx(px(8.0))
+                .px(px(8.0))
+                .rounded(px(tokens::R_SM));
+            for _ in 0..depth_for_new {
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .w(px(GUIDE_WIDTH))
+                        .ml(px(GUIDE_GAP))
+                        .h_full()
+                        .border_l_1()
+                        .border_color(theme.line),
+                );
+            }
+            row = row.child(div().flex_none().w(px(CARET_WIDTH)).h(px(CARET_WIDTH)));
+            row = row
+                .child(glyph("folder", 15.0, theme.text_4))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(rename_input.clone()),
+                );
+            items = items.child(row);
+        }
+    }
+    // Root-level "new folder" row: the parent path is empty.
+    if matches!(
+        folder_edit.as_ref(),
+        Some(crate::app::FolderEdit::New(parent)) if parent.is_empty()
+    ) {
+        let mut row = div()
+            .id("rail-new-folder-root")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .w(px(width - 16.0))
+            .h(px(ROW_HEIGHT))
+            .mx(px(8.0))
+            .px(px(8.0))
+            .rounded(px(tokens::R_SM));
+        row = row
+            .child(div().flex_none().w(px(CARET_WIDTH)).h(px(CARET_WIDTH)))
+            .child(glyph("folder", 15.0, theme.text_4))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(rename_input.clone()),
+            );
+        items = items.child(row);
     }
 
     let _ = ListAlignment::Top;

@@ -264,12 +264,25 @@ pub fn decorate(
     let mut runs: Vec<DecoratedRun> = Vec::new();
     // (source_start, source_len, display_start) for every emitted char — used to build the maps.
     let mut emitted: Vec<(usize, usize, usize)> = Vec::new();
+    // Walk the doc's runs alongside the characters: `marks_at` is left-biased at a run boundary
+    // (typing at the end of a bold word inherits bold), which would bleed the wiki span's marks
+    // onto the space AFTER a chip — a coloured, underlined space is a visible artifact.
+    let mut run_index = 0usize;
+    let mut run_end = doc.runs.first().map_or(0, |run| run.text.len());
     for (offset, ch) in source.char_indices() {
+        while offset >= run_end && run_index + 1 < doc.runs.len() {
+            run_index += 1;
+            run_end += doc.runs[run_index].text.len();
+        }
         if is_hidden(offset) {
             continue;
         }
         let ch_len = ch.len_utf8();
-        let marks = doc.marks_at(offset);
+        let marks = doc
+            .runs
+            .get(run_index)
+            .map(|run| run.marks.clone())
+            .unwrap_or_default();
         let chip = span_at(offset).and_then(|index| chip_for_span[index]);
         let display_start = text.len();
         text.push(ch);
@@ -482,6 +495,41 @@ mod tests {
         let right_decorated = decorate(&doc(right), &right_spans, &[false], |_| false);
         assert_eq!(left_decorated.text, right_decorated.text);
         assert_ne!(left_decorated.signature, right_decorated.signature);
+    }
+
+    #[test]
+    fn marks_do_not_bleed_past_a_run_boundary() {
+        // The wiki span ends right before a space; that space must keep the plain marks (a
+        // coloured/underlined space was visible after every chip).
+        let html = "See <span class=\"wiki-link\">[[X]]</span> for";
+        let first = doc(html);
+        let spans = wiki_spans(&first.text());
+        let decorated = decorate(&first, &spans, &[false], |_| false);
+        let space = decorated
+            .runs
+            .iter()
+            .find(|run| run.text.starts_with(' ') && run.chip.is_none())
+            .expect("space after chip");
+        assert!(space.marks.link.is_none());
+        // The same rule for every other mark: a bold run's trailing boundary does not bold what
+        // follows it.
+        let html = "[[Link]] <strong>bold</strong> plain";
+        let second = doc(html);
+        let spans = wiki_spans(&second.text());
+        let decorated = decorate(&second, &spans, &[false], |_| false);
+        let plain = decorated
+            .runs
+            .iter()
+            .find(|run| run.text.contains("plain"))
+            .expect("plain run");
+        assert!(!plain.marks.bold);
+        // And the bold run keeps its own marks.
+        let bold_run = decorated
+            .runs
+            .iter()
+            .find(|run| run.text.contains("bold"))
+            .expect("bold run");
+        assert!(bold_run.marks.bold);
     }
 
     #[test]
