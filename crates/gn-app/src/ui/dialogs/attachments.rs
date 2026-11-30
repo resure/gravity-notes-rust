@@ -17,6 +17,7 @@ use gn_core::types::AttachmentMeta;
 use crate::app::GravityNotes;
 use crate::theme::{self as tokens, Theme};
 use crate::ui::glyph::glyph;
+use crate::ui::images;
 use crate::widgets::button::ButtonVariant;
 
 use super::chrome::{self, Segment};
@@ -49,7 +50,18 @@ pub fn render(
         .filter(|row| row.used_by == 0)
         .map(|row| row.ref_.clone())
         .collect();
-    card(&theme, loading, rows, &usage, sort, orphans, viewport, cx)
+    let store = state.active.as_ref().map(|active| active.store.clone());
+    card(
+        &theme,
+        loading,
+        rows,
+        &usage,
+        sort,
+        orphans,
+        viewport,
+        store.as_ref(),
+        cx,
+    )
 }
 
 fn card(
@@ -60,6 +72,7 @@ fn card(
     sort: AttachmentsSort,
     orphans: Vec<String>,
     viewport: gpui::Size<gpui::Pixels>,
+    store: Option<&crate::storage::Store>,
     cx: &mut Context<GravityNotes>,
 ) -> AnyElement {
     let app = cx.entity();
@@ -141,7 +154,7 @@ fn card(
             .max_h(px(360.0))
             .overflow_y_scroll();
         for row in rows {
-            list = list.child(attachment_row(theme, &app, row));
+            list = list.child(attachment_row(theme, &app, row, store, cx));
         }
         div()
             .flex()
@@ -205,6 +218,8 @@ fn attachment_row(
     theme: &Theme,
     app: &gpui::Entity<GravityNotes>,
     row: AttachmentRow,
+    store: Option<&crate::storage::Store>,
+    cx: &mut gpui::App,
 ) -> impl IntoElement {
     let app = (*app).clone();
     let mut sub = chrome::row_sub(theme).child(format_bytes(row.size));
@@ -259,8 +274,11 @@ fn attachment_row(
         .pr(px(6.0))
         .rounded(px(tokens::R_MD))
         .hover(move |this| this.bg(t.bg_hover))
-        .child(
-            div()
+        .child(match store {
+            Some(store) if images::extension_format(&row.name).is_some() => {
+                images::render_thumbnail(theme, store, &row.ref_, &row.name, 40.0, cx)
+            }
+            _ => div()
                 .flex_none()
                 .flex()
                 .items_center()
@@ -269,8 +287,9 @@ fn attachment_row(
                 .h(px(40.0))
                 .rounded(px(tokens::R_XS))
                 .bg(theme.bg_selected)
-                .child(glyph("paperclip", 16.0, theme.text_3)),
-        )
+                .child(glyph("paperclip", 16.0, theme.text_3))
+                .into_any_element(),
+        })
         .child(
             div()
                 .flex()

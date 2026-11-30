@@ -25,16 +25,31 @@ use gpui::{
 };
 
 use gn_core::block_model::{Block, BlockType, ColumnAlign, TableData};
+use gn_core::types::NoteMeta;
 
-use super::document::EditorDocument;
+use super::decorate::{self, Decorated, WikiLinkSpan};
+use super::document::{Cursor, EditorDocument};
 use super::menus;
 use super::styles::{self, BlockStyle};
+use super::table::{self, CellPos, TableShape};
 use super::BlockEditorOptions;
 use crate::theme::NoteColor;
-use crate::ui::inline::{InlineDoc, Marks};
+use crate::ui::images::ImageSize;
+use crate::ui::inline::{InlineDoc, LinkKind, Marks};
+
+/// The caret-space ↔ shaped-text mapping of a decorated block. `None` for plain text, where the two
+/// spaces are identical. Owned by the shaped entry so a cache hit keeps the exact map it was shaped
+/// with.
+pub struct ShapeMapping {
+    pub source_len: usize,
+    pub source_to_display: Rc<Vec<usize>>,
+    pub display_to_source: Rc<Vec<usize>>,
+}
 
 /// One block's shaped text plus the byte offsets that map into it.
 pub struct ShapedBlock {
+    /// The text that was actually shaped: for a decorated block this is the display text (a collapsed
+    /// wiki chip's brackets are not in it), otherwise the block's plain text.
     pub text: SharedString,
     pub lines: Vec<WrappedLine>,
     /// Byte start of each `\n`-separated source line within `text`.
@@ -44,11 +59,37 @@ pub struct ShapedBlock {
     pub line_height: Pixels,
     pub font_size: Pixels,
     pub height: Pixels,
+    /// The block's caret/selection space: the plain text's byte length.
+    pub source_len: usize,
+    /// `Some` when hidden wiki-link text makes the display text differ from the source.
+    pub mapping: Option<ShapeMapping>,
 }
 
 impl ShapedBlock {
+    /// The shaped text's byte length (display space).
     pub fn len(&self) -> usize {
         self.text.len()
+    }
+
+    /// The block's plain-text byte length (caret space).
+    pub fn source_len(&self) -> usize {
+        self.source_len
+    }
+
+    /// A caret offset in the block's plain text → the shaped text's byte offset.
+    pub fn display_offset(&self, source: usize) -> usize {
+        match &self.mapping {
+            Some(mapping) => mapping.source_to_display[source.min(self.source_len)],
+            None => source.min(self.text.len()),
+        }
+    }
+
+    /// A shaped-text byte offset → the block's plain-text offset (clicks / hit testing).
+    pub fn source_offset(&self, display: usize) -> usize {
+        match &self.mapping {
+            Some(mapping) => mapping.display_to_source[display.min(self.text.len())],
+            None => display.min(self.source_len),
+        }
     }
 
     /// The widest visual line, in px.
@@ -59,12 +100,12 @@ impl ShapedBlock {
             .fold(px(0.0), |widest, width| widest.max(width))
     }
 
-    /// Caret position of a byte offset, relative to the block's text origin.
+    /// Caret position of a byte offset (in the block's plain text), relative to the text origin.
     pub fn caret_point(&self, offset: usize) -> Point<Pixels> {
         if self.lines.is_empty() {
             return point(px(0.0), px(0.0));
         }
-        let offset = offset.min(self.len());
+        let offset = self.display_offset(offset.min(self.source_len));
         for (index, line) in self.lines.iter().enumerate() {
             let start = self.line_starts.get(index).copied().unwrap_or(0);
             let line_len = line.len();
@@ -104,7 +145,7 @@ impl ShapedBlock {
         let index = match line.closest_index_for_position(local, self.line_height) {
             Ok(index) | Err(index) => index,
         };
-        (start + index.min(line.len())).min(self.len())
+        self.source_offset((start + index.min(line.len())).min(self.len()))
     }
 }
 
@@ -168,6 +209,19 @@ pub struct ShapeKey {
     /// Run-affecting block flags (todo strike/dim, placeholder, column index…).
     flags: u32,
     color: [u8; 4],
+    /// The plain-text length when wiki-link decoration hid text (0 for undecorated entries).
+    source_len: usize,
+    /// A hash of the source text + hidden ranges, so two blocks that decorate to the same display
+    /// text but carry different caret maps cannot share a shaped entry.
+    deco: u64,
+}
+
+impl ShapeKey {
+    fn with_mapping(mut self, source_len: usize, deco: u64) -> Self {
+        self.source_len = source_len;
+        self.deco = deco;
+        self
+    }
 }
 
 fn hash_text(text: &str) -> u64 {
@@ -215,6 +269,8 @@ fn make_key(
         marked: marked.map(|range| (range.start as u32, range.end as u32)),
         flags,
         color: color_bytes(color),
+        source_len: 0,
+        deco: 0,
     }
 }
 
@@ -229,6 +285,7 @@ fn shape_cached(
     font_size: Pixels,
     line_height: Pixels,
     wrap_width: Option<Pixels>,
+    mapping: Option<ShapeMapping>,
 ) -> Rc<ShapedBlock> {
     if let Some(block) = cache.get(&key) {
         return block;
@@ -265,6 +322,7 @@ fn shape_cached(
     if y_offsets.is_empty() {
         y_offsets.push(px(0.0));
     }
+    let source_len = mapping.as_ref().map_or(text.len(), |map| map.source_len);
     let shaped = Rc::new(ShapedBlock {
         text,
         lines,
@@ -273,6 +331,8 @@ fn shape_cached(
         line_height,
         font_size,
         height: total.max(line_height),
+        source_len,
+        mapping,
     });
     cache.insert(key, shaped.clone());
     shaped
@@ -462,6 +522,15 @@ pub struct ImageLayout {
     pub height: Pixels,
 }
 
+/// A `[[wiki link]]` as the layout found it in a block's plain text: where it is and whether its
+/// target resolves (the renderer paints broken chips differently, and clicks follow it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WikiLinkView {
+    pub range: Range<usize>,
+    pub target: String,
+    pub broken: bool,
+}
+
 /// One visible block: where it sits, how it is drawn, and its shaped text.
 pub struct BlockLayout {
     pub index: usize,
@@ -479,6 +548,8 @@ pub struct BlockLayout {
     /// Code language caption, image alt text.
     pub caption: Option<Rc<ShapedBlock>>,
     pub table: Option<Rc<TableLayout>>,
+    /// The image block's data (source + alt), for the paint pass's attachment lookup.
+    pub image_data: Option<gn_core::block_model::ImageData>,
     pub image: Option<ImageLayout>,
     pub checked: bool,
     pub collapsed: bool,
@@ -489,6 +560,8 @@ pub struct BlockLayout {
     pub list_number: Option<i64>,
     /// Heading anchor text (`{#id}`) — carried for parity; edited in a later pass.
     pub heading_anchor: Option<SharedString>,
+    /// The `[[wiki links]]` in this block's plain text, in document order.
+    pub wiki: Vec<WikiLinkView>,
 }
 
 impl BlockLayout {
@@ -518,6 +591,14 @@ pub struct DocLayout {
     pub gutter: Pixels,
     /// The width the document was laid out for (the visible rectangle for menu placement).
     pub viewport_width: Pixels,
+}
+
+/// A click on a table cell: which block, which cell, and the cell's rectangle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableCellHit {
+    pub block: usize,
+    pub pos: CellPos,
+    pub cell: Bounds<Pixels>,
 }
 
 /// A chrome element that swallows a click before it reaches the text (to-do box, toggle arrow).
@@ -721,6 +802,174 @@ impl DocLayout {
         super::document::Cursor::new(block.index, shaped.offset_for_point(local))
     }
 
+    /// The wiki link a caret/click offset in `block` touches (inclusive at both ends — the caret
+    /// against a bracket still links to it, like the original's `wikiLinkRangeAt`).
+    pub fn wiki_link_at(&self, block: usize, offset: usize) -> Option<&WikiLinkView> {
+        self.block(block)?
+            .wiki
+            .iter()
+            .find(|link| offset >= link.range.start && offset <= link.range.end)
+    }
+
+    /// The image block body under a point (element-local), for click-to-zoom and the hover
+    /// affordances.
+    pub fn image_at(&self, position: Point<Pixels>) -> Option<&BlockLayout> {
+        self.blocks.iter().find(|block| {
+            block.block_type == BlockType::Image
+                && block.image.is_some()
+                && {
+                    let rect = self.image_rect(block).expect("image layout");
+                    rect.contains(&position)
+                }
+        })
+    }
+
+    /// The box an image block reserves for its picture (element-local).
+    pub fn image_rect(&self, block: &BlockLayout) -> Option<Bounds<Pixels>> {
+        let image = block.image?;
+        Some(Bounds::new(
+            point(block.left(self), block.top + px(styles::IMAGE_MARGIN_Y)),
+            size(image.width, image.height),
+        ))
+    }
+
+    /// The table grid rectangle of a table block (element-local), or `None`.
+    pub fn table_grid_rect(&self, block: &BlockLayout) -> Option<Bounds<Pixels>> {
+        let table = block.table.as_ref()?;
+        let height = px(table.rows.iter().map(|row| f32::from(*row)).sum());
+        Some(Bounds::new(
+            point(block.left(self) + px(2.0), block.top),
+            size(table.width, height),
+        ))
+    }
+
+    /// The table cell under a point, with the block index and the cell's address.
+    pub fn table_cell_at(&self, position: Point<Pixels>) -> Option<TableCellHit> {
+        for block in &self.blocks {
+            if block.block_type != BlockType::Table {
+                continue;
+            }
+            let Some(table) = block.table.as_ref() else {
+                continue;
+            };
+            let Some(grid) = self.table_grid_rect(block) else {
+                continue;
+            };
+            if !grid.contains(&position) {
+                continue;
+            }
+            let mut x = grid.left() + px(1.0);
+            let mut column = None;
+            for (index, width) in table.columns.iter().enumerate() {
+                if position.x >= x && position.x < x + *width {
+                    column = Some(index);
+                    break;
+                }
+                x += *width;
+            }
+            let column = column?;
+            let mut y = grid.top() + px(1.0);
+            let mut row = None;
+            for (index, height) in table.rows.iter().enumerate() {
+                if position.y >= y && position.y < y + *height {
+                    row = Some(index);
+                    break;
+                }
+                y += *height;
+            }
+            let row = row?;
+            let cell = Bounds::new(point(x, y), size(table.columns[column], table.rows[row]));
+            return Some(TableCellHit {
+                block: block.index,
+                pos: CellPos { row, column },
+                cell,
+            });
+        }
+        None
+    }
+
+    /// The caret rectangle inside a table cell: the cell text's shaped offset, or the cell origin
+    /// for an empty cell.
+    pub fn table_caret_rect(&self, block: &BlockLayout, pos: CellPos, offset: usize) -> Option<Bounds<Pixels>> {
+        let table = block.table.as_ref()?;
+        if pos.row >= table.rows.len() || pos.column >= table.columns.len() {
+            return None;
+        }
+        let x: f32 = table.columns[..pos.column].iter().map(|width| f32::from(*width)).sum();
+        let y: f32 = table.rows[..pos.row].iter().map(|height| f32::from(*height)).sum();
+        let origin = point(
+            block.left(self) + px(2.0) + px(x) + px(styles::CELL_PAD_X),
+            block.top + px(1.0) + px(y) + px(styles::CELL_PAD_Y),
+        );
+        let shaped = table
+            .cells
+            .get(pos.row)
+            .and_then(|row| row.get(pos.column))
+            .and_then(|cell| cell.as_ref());
+        let height = px(table.rows.get(pos.row).map(|h| f32::from(*h)).unwrap_or(0.0))
+            .min(px(styles::CELL_PAD_Y * 2.0 + 15.0 * 1.6));
+        let (caret_x, caret_y, caret_height) = match shaped {
+            Some(shaped) => {
+                let caret = shaped.caret_point(offset);
+                (
+                    origin.x + caret.x,
+                    origin.y + caret.y,
+                    (shaped.font_size + px(3.0)).min(shaped.line_height),
+                )
+            }
+            None => (origin.x, origin.y, px(18.0)),
+        };
+        let _ = height;
+        Some(Bounds::new(
+            point(caret_x, caret_y),
+            size(px(1.5), caret_height),
+        ))
+    }
+
+    /// The caret offset inside a table cell nearest an element-local point.
+    pub fn table_cell_offset(&self, block: &BlockLayout, pos: CellPos, position: Point<Pixels>) -> usize {
+        let Some(table) = block.table.as_ref() else {
+            return 0;
+        };
+        if pos.row >= table.rows.len() || pos.column >= table.columns.len() {
+            return 0;
+        }
+        let x: f32 = table.columns[..pos.column]
+            .iter()
+            .map(|width| f32::from(*width))
+            .sum();
+        let y: f32 = table.rows[..pos.row]
+            .iter()
+            .map(|height| f32::from(*height))
+            .sum();
+        let origin = point(
+            block.left(self) + px(2.0) + px(x) + px(styles::CELL_PAD_X),
+            block.top + px(1.0) + px(y) + px(styles::CELL_PAD_Y),
+        );
+        match table
+            .cells
+            .get(pos.row)
+            .and_then(|row| row.get(pos.column))
+            .and_then(|cell| cell.as_ref())
+        {
+            Some(shaped) => shaped.offset_for_point(gpui::point(
+                position.x - origin.x,
+                (position.y - origin.y).max(px(0.0)),
+            )),
+            None => 0,
+        }
+    }
+
+    /// The visible table block containing an element-local point (the hover-toolbar target).
+    pub fn table_at(&self, position: Point<Pixels>) -> Option<&BlockLayout> {
+        self.blocks.iter().find(|block| {
+            block.block_type == BlockType::Table
+                && self
+                    .table_grid_rect(block)
+                    .is_some_and(|grid| grid.contains(&position))
+        })
+    }
+
     /// Hit-test the interactive chrome of the document.
     pub fn chrome_at(&self, point: Point<Pixels>) -> Option<ChromeHit> {
         for block in &self.blocks {
@@ -770,6 +1019,105 @@ struct BlockInput {
     placeholder: Option<&'static str>,
     selection: Option<Range<usize>>,
     marked: Option<Range<usize>>,
+    /// The caret when the editor is focused and it is inside this block.
+    caret: Option<Cursor>,
+}
+
+/// The wiki-link context a layout pass needs: the note list (chip broken state), the open note id,
+/// and the live selection (a link under the caret stays raw while it is being edited).
+pub struct WikiLayout<'a> {
+    pub notes: &'a [NoteMeta],
+    pub note_id: &'a str,
+}
+
+/// Decorated-text runs handed to the renderer: where a run is a collapsed chip (and whether its
+/// target is broken), so the paint can colour it like a link instead of like source text.
+pub fn decorated_runs(
+    decorated: &Decorated,
+    options: &BlockEditorOptions,
+    style: &RunStyle,
+) -> (SharedString, Vec<TextRun>) {
+    let text = decorated.text.as_str();
+    let total = text.len();
+    // The selection / marked ranges live in the block's plain text; map them to the decorated text.
+    let selection = style.selection.map(|(start, end)| {
+        (
+            decorated.display_offset(start),
+            decorated.display_offset(end),
+        )
+    });
+    let marked = style
+        .marked
+        .map(|(start, end)| (decorated.display_offset(start), decorated.display_offset(end)));
+    let mut cuts: Vec<usize> = vec![0, total];
+    for (start, end) in [selection, marked].into_iter().flatten() {
+        cuts.push(start.min(total));
+        cuts.push(end.min(total));
+    }
+    let mut offset = 0usize;
+    for run in &decorated.runs {
+        offset += run.text.len();
+        cuts.push(offset.min(total));
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+
+    let mut runs: Vec<TextRun> = Vec::new();
+    let mut offset = 0usize;
+    for run in &decorated.runs {
+        let run_start = offset;
+        let run_end = offset + run.text.len();
+        offset = run_end;
+        if run_start >= run_end {
+            continue;
+        }
+        for window in cuts.windows(2) {
+            let (cut_start, cut_end) = (window[0], window[1]);
+            let from = cut_start.max(run_start);
+            let to = cut_end.min(run_end);
+            if from >= to {
+                continue;
+            }
+            let middle = from + (to - from) / 2;
+            let selected = selection.is_some_and(|(start, end)| middle >= start && middle < end);
+            let marked = marked.is_some_and(|(start, end)| middle >= start && middle < end);
+            let mut sub = Vec::with_capacity(1);
+            push_run(&mut sub, &run.marks, style, options, to - from);
+            let Some(mut text_run) = sub.pop() else {
+                continue;
+            };
+            if let Some(chip) = run.chip.and_then(|index| decorated.chips.get(index)) {
+                let ink = if chip.broken {
+                    options.text_3
+                } else {
+                    options.link
+                };
+                text_run.color = if style.dim { options.text_3 } else { ink };
+                if !chip.broken && !selected {
+                    text_run.background_color = Some(options.chip_wash());
+                }
+                if chip.broken && !selected {
+                    text_run.underline = Some(UnderlineStyle {
+                        color: Some(options.text_3),
+                        thickness: px(1.0),
+                        wavy: false,
+                    });
+                }
+            }
+            if selected {
+                text_run.background_color = Some(options.accent_selection);
+            }
+            if marked {
+                text_run.underline = text_run.underline.or(Some(UnderlineStyle {
+                    color: Some(text_run.color),
+                    thickness: px(1.0),
+                    wavy: false,
+                }));
+            }
+            runs.push(text_run);
+        }
+    }
+    (SharedString::from(text.to_string()), runs)
 }
 
 /// Lay the document out for an available width. Callers pass the width their parent gave them.
@@ -777,7 +1125,9 @@ pub fn layout_document(
     document: &mut EditorDocument,
     options: &BlockEditorOptions,
     available_width: Pixels,
-    focused_block: Option<usize>,
+    focused: Option<Cursor>,
+    image_sizes: &HashMap<String, ImageSize>,
+    wiki: &WikiLayout<'_>,
     window: &mut Window,
     cache: &mut ShapingCache,
 ) -> Rc<DocLayout> {
@@ -791,15 +1141,20 @@ pub fn layout_document(
     let list_numbers = document.list_numbers();
     let visible = document.visible_indices();
     let only_block = visible.len() == 1;
+    // The chip broken-state resolver: built once per layout pass, not once per link.
+    let resolver = gn_core::wiki_links::create_wiki_link_resolver(wiki.notes);
+    let corpus_loaded = !wiki.notes.is_empty();
+    let is_broken = |target: &str| corpus_loaded && resolver(target, wiki.note_id).is_none();
 
     let mut inputs: Vec<BlockInput> = Vec::with_capacity(visible.len());
     for index in &visible {
         let block = document.blocks()[*index].clone();
         let inline = document.inline_doc(*index);
         let list_number = list_numbers.get(&block.id).map(|number| number.ordinal);
-        let placeholder = placeholder_for(&block, focused_block == Some(*index), only_block);
+        let placeholder = placeholder_for(&block, focused.is_some_and(|c| c.block == *index), only_block);
         let selection = document.selection_within(*index);
         let marked = document.marked_within(*index);
+        let caret = focused.filter(|cursor| cursor.block == *index);
         inputs.push(BlockInput {
             block,
             inline,
@@ -807,6 +1162,7 @@ pub fn layout_document(
             placeholder,
             selection,
             marked,
+            caret,
         });
     }
 
@@ -848,6 +1204,7 @@ pub fn layout_document(
             marker: None,
             caption: None,
             table: None,
+            image_data: None,
             image: None,
             checked: block.checked.unwrap_or(false),
             collapsed: block.collapsed.unwrap_or(false),
@@ -862,6 +1219,7 @@ pub fn layout_document(
                 .map(heading_anchor_label)
                 .filter(|anchor| !anchor.is_empty())
                 .map(SharedString::from),
+            wiki: Vec::new(),
         };
         let body_color = layout
             .color
@@ -877,17 +1235,22 @@ pub fn layout_document(
             }
             BlockType::Image => {
                 let image = block.image.clone().unwrap_or_default();
-                let natural = px(image.width.unwrap_or(360.0).clamp(80.0, 900.0) as f32);
-                let box_width = natural.min(text_width).max(px(120.0));
-                let box_height = px(image.height.unwrap_or(180.0).clamp(60.0, 900.0) as f32);
+                let (box_width, box_height) = image_box(
+                    &image,
+                    image_sizes.get(&image.src).copied(),
+                    text_width,
+                );
+                layout.image_data = Some(image.clone());
                 layout.image = Some(ImageLayout {
                     width: box_width,
                     height: box_height,
                 });
-                let caption = match image.alt.as_deref().filter(|alt| !alt.is_empty()) {
-                    Some(alt) => alt.to_string(),
-                    None => image.src.clone(),
-                };
+                // The figcaption is the alt text only when it is a real caption; a file-name seed
+                // (and a plain source) never becomes one, exactly like `isCaption` in the original.
+                let caption = super::image::caption_for(&image)
+                    .or_else(|| (!crate::ui::images::is_attachment_ref(&image.src))
+                        .then(|| image.src.clone()))
+                    .unwrap_or_default();
                 if !caption.is_empty() {
                     layout.caption = Some(shape_single_line(
                         cache,
@@ -951,6 +1314,7 @@ pub fn layout_document(
                     px(style.font_size),
                     px(style.line_height),
                     Some(text_width),
+                    None,
                 );
                 content_height = shaped.height;
                 layout.text = Some(shaped);
@@ -1099,21 +1463,57 @@ pub fn layout_document(
                     }
                     content_height = px(style.line_height);
                 } else {
-                    let (text, runs) = inline_runs(
+                    let run_style = RunStyle {
+                        base_color: body_color,
+                        weight,
+                        mono: false,
+                        italic: false,
+                        strike: block.block_type == BlockType::Todo && layout.checked,
+                        dim: block.block_type == BlockType::Todo && layout.checked,
+                        selection: input.selection.as_ref().map(|range| (range.start, range.end)),
+                        marked: input.marked.as_ref().map(|range| (range.start, range.end)),
+                    };
+                    // `[[wiki links]]` are literal text; decoration hides their brackets while the
+                    // caret is elsewhere. Code never decorates (`matrix[[1]]` is code).
+                    let plain_text = input.inline.text();
+                    let spans: Vec<WikiLinkSpan> = if block.block_type == BlockType::Code {
+                        Vec::new()
+                    } else {
+                        decorate::wiki_spans(&plain_text)
+                    };
+                    let expanded: Vec<bool> = spans
+                        .iter()
+                        .map(|span| {
+                            let caret_inside = input.caret.is_some_and(|cursor| {
+                                cursor.offset >= span.range.start
+                                    && cursor.offset <= span.range.end
+                            });
+                            let selection_overlaps = input.selection.as_ref().is_some_and(|range| {
+                                range.start < span.range.end && range.end > span.range.start
+                            });
+                            caret_inside || selection_overlaps
+                        })
+                        .collect();
+                    layout.wiki = spans
+                        .iter()
+                        .map(|span| WikiLinkView {
+                            range: span.range.clone(),
+                            target: span.target.clone(),
+                            broken: is_broken(&span.target),
+                        })
+                        .collect();
+                    let decorated = decorate::decorate(
                         &input.inline,
-                        options,
-                        &RunStyle {
-                            base_color: body_color,
-                            weight,
-                            mono: false,
-                            italic: false,
-                            strike: block.block_type == BlockType::Todo && layout.checked,
-                            dim: block.block_type == BlockType::Todo && layout.checked,
-                            selection: input.selection.as_ref().map(|range| (range.start, range.end)),
-                            marked: input.marked.as_ref().map(|range| (range.start, range.end)),
-                        },
+                        &spans,
+                        &expanded,
+                        |span| is_broken(&span.target),
                     );
-                    let key = make_key(
+                    let (text, runs) = if decorated.is_decorated() {
+                        decorated_runs(&decorated, options, &run_style)
+                    } else {
+                        inline_runs(&input.inline, options, &run_style)
+                    };
+                    let mut key = make_key(
                         ShapeTag::Block,
                         &text,
                         Some(wrapped_width),
@@ -1127,6 +1527,18 @@ pub fn layout_document(
                         0,
                         body_color,
                     );
+                    if decorated.is_decorated() {
+                        key = key.with_mapping(decorated.source_len, decorated.signature);
+                    }
+                    let mapping = decorated.is_decorated().then(|| ShapeMapping {
+                        source_len: decorated.source_len,
+                        source_to_display: Rc::new(
+                            decorated.source_to_display.clone().unwrap_or_default(),
+                        ),
+                        display_to_source: Rc::new(
+                            decorated.display_to_source.clone().unwrap_or_default(),
+                        ),
+                    });
                     let shaped = shape_cached(
                         cache,
                         window,
@@ -1136,6 +1548,7 @@ pub fn layout_document(
                         px(style.font_size),
                         px(style.line_height),
                         Some(wrapped_width),
+                        mapping,
                     );
                     content_height = shaped.height;
                     layout.text = Some(shaped);
@@ -1170,6 +1583,45 @@ pub fn layout_document(
         gutter,
         viewport_width: available_width,
     })
+}
+
+/// The box an image block reserves: the recorded `=WxH` width when the note carries one, the
+/// attachment's intrinsic width otherwise, scaled down to the text column (never enlarged past the
+/// intrinsic size). Height follows the intrinsic aspect ratio; with no decoded size / metadata yet,
+/// the original placeholder's 360×180 is the fallback.
+pub fn image_box(
+    image: &gn_core::block_model::ImageData,
+    natural: Option<ImageSize>,
+    text_width: Pixels,
+) -> (Pixels, Pixels) {
+    let (intrinsic_width, intrinsic_height) = match natural {
+        Some(size) => (size.width as f32, size.height as f32),
+        None => (
+            image.width.filter(|width| *width > 0.0).map_or(360.0, |width| width as f32),
+            image.height.filter(|height| *height > 0.0).map_or(180.0, |height| height as f32),
+        ),
+    };
+    let desired_width = image
+        .width
+        .filter(|width| *width > 0.0)
+        .map_or(intrinsic_width, |width| width as f32)
+        .max(48.0);
+    let aspect = if intrinsic_width > 0.0 {
+        (intrinsic_width / intrinsic_height.max(1.0)).max(0.05)
+    } else {
+        2.0
+    };
+    let desired_height = if image.width.is_none() && image.height.is_some_and(|height| height > 0.0) {
+        image.height.map_or(desired_width / aspect, |height| height as f32)
+    } else {
+        desired_width / aspect
+    };
+    let available = f32::from(text_width).max(48.0);
+    let scale = (available / desired_width).min(1.0);
+    (
+        px((desired_width * scale).max(48.0)),
+        px((desired_height * scale).max(36.0)),
+    )
 }
 
 /// `placeholderFor` from `blockConfig.tsx`: the hint a focused empty block shows.
@@ -1274,6 +1726,7 @@ fn shape_single_line(
         font_size,
         line_height,
         None,
+        None,
     )
 }
 
@@ -1342,7 +1795,9 @@ fn layout_table(
             flags,
             body_color,
         );
-        Some(shape_cached(cache, window, key, text, runs, font_size, line_height, wrap))
+        Some(shape_cached(
+            cache, window, key, text, runs, font_size, line_height, wrap, None,
+        ))
     };
 
     // Natural column widths: an unwrapped measure of every cell + the cell padding, at least 80px.

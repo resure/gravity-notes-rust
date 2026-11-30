@@ -15,7 +15,9 @@ use super::document::Cursor;
 use super::layout::{BlockLayout, DocLayout, ImageLayout, ShapedBlock, TableLayout};
 use super::menus;
 use super::styles;
+use super::table::CellPos;
 use super::BlockEditorOptions;
+use crate::storage::Store;
 use crate::theme::NoteColor;
 
 /// Pass-2 chrome: everything painted around the text that the editor state decides — the block
@@ -32,6 +34,14 @@ pub struct ChromeState<'a> {
     pub dragging_blocks: &'a [usize],
     /// Where the drag would drop.
     pub drop_target: Option<menus::DropTarget>,
+    /// The workspace store: image blocks paint real attachment pixels through it.
+    pub image_store: Option<Store>,
+    /// The image block under the pointer (paints its hover ring).
+    pub hovered_image: Option<usize>,
+    /// The table block under the pointer (its hover toolbar is an overlay element).
+    pub hovered_table: Option<usize>,
+    /// The table cell being edited: (block index, cell, caret offset in the cell's text).
+    pub focused_cell: Option<(usize, CellPos, usize)>,
 }
 
 impl Default for ChromeState<'_> {
@@ -43,6 +53,10 @@ impl Default for ChromeState<'_> {
             handle_hovered: false,
             dragging_blocks: &[],
             drop_target: None,
+            image_store: None,
+            hovered_image: None,
+            hovered_table: None,
+            focused_cell: None,
         }
     }
 }
@@ -62,7 +76,7 @@ pub fn paint_document(
     // The block selection is a wash over the block bodies, under the text.
     paint_block_selection(layout, options, chrome.selected_blocks, origin, window);
     for block in &layout.blocks {
-        paint_block_content(block, layout, options, origin, window, cx);
+        paint_block_content(block, layout, options, origin, chrome, window, cx);
     }
     paint_dragging(layout, options, chrome.dragging_blocks, origin, window);
     paint_drop_indicator(layout, options, chrome.drop_target, origin, window);
@@ -351,6 +365,7 @@ fn paint_block_content(
     layout: &DocLayout,
     options: &BlockEditorOptions,
     origin: Point<Pixels>,
+    chrome: &ChromeState<'_>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -359,12 +374,26 @@ fn paint_block_content(
     match block.block_type {
         BlockType::Table => {
             if let Some(table) = &block.table {
-                paint_table(table, block, layout, options, origin, window, cx);
+                let focused = match chrome.focused_cell {
+                    Some((index, pos, caret)) if index == block.index => Some((pos, caret)),
+                    _ => None,
+                };
+                paint_table(table, block, layout, options, origin, focused, window, cx);
             }
         }
         BlockType::Image => {
             if let Some(image) = block.image {
-                paint_image(image, block, layout, options, origin, window, cx);
+                paint_image(
+                    image,
+                    block,
+                    layout,
+                    options,
+                    origin,
+                    chrome.image_store.as_ref(),
+                    chrome.hovered_image == Some(block.index),
+                    window,
+                    cx,
+                );
             }
         }
         BlockType::Divider => {}
@@ -485,6 +514,8 @@ fn paint_image(
     layout: &DocLayout,
     options: &BlockEditorOptions,
     origin: Point<Pixels>,
+    store: Option<&Store>,
+    hovered: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -492,12 +523,51 @@ fn paint_image(
         point(block.left(layout), block.top + px(styles::IMAGE_MARGIN_Y)),
         size(image.width, image.height),
     );
-    window.paint_quad(
-        fill(translate_bounds(origin, box_bounds), options.bg_selected)
-            .corner_radii(px(4.0))
-            .border_widths(px(1.0))
-            .border_color(options.line),
-    );
+    // Real attachment pixels: the decoded tier is custom-painted here (the element path in
+    // `ui::images` is for preview surfaces). `fit_bounds` keeps the aspect ratio inside the box.
+    let mut painted = false;
+    if let Some(data) = &block.image_data {
+        if let Some(store) = store {
+            if crate::ui::images::is_attachment_ref(&data.src) {
+                if let Some((pixels, size)) =
+                    crate::ui::images::loaded_render_image(cx, store, &data.src)
+                {
+                    if let Some(size) = size {
+                        let (bounds, radii) = crate::ui::images::fit_bounds(
+                            box_bounds,
+                            size,
+                            f32::from(box_bounds.size.width),
+                        );
+                        window
+                            .paint_image(translate_bounds(origin, bounds), radii, pixels, 0, false)
+                            .ok();
+                        painted = true;
+                    }
+                }
+            }
+        }
+    }
+    if !painted {
+        // Loading / missing / external: the quiet placeholder box the original shows before the
+        // blob URL resolves (the caption below names the image).
+        window.paint_quad(
+            fill(translate_bounds(origin, box_bounds), options.bg_selected)
+                .corner_radii(px(4.0))
+                .border_widths(px(1.0))
+                .border_color(options.line),
+        );
+    }
+    if hovered {
+        // The hover ring the overlay's expand/alt/replace buttons hang from.
+        window.paint_quad(
+            gpui::outline(
+                translate_bounds(origin, box_bounds),
+                options.accent,
+                gpui::BorderStyle::Solid,
+            )
+            .corner_radii(px(4.0)),
+        );
+    }
     // The alt text / source, as the original's `figcaption` below the image.
     if let Some(caption) = &block.caption {
         let caption_origin = translate(
@@ -517,6 +587,7 @@ fn paint_table(
     layout: &DocLayout,
     options: &BlockEditorOptions,
     origin: Point<Pixels>,
+    focused: Option<(CellPos, usize)>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -593,6 +664,32 @@ fn paint_table(
             x += *column_width;
         }
         y += *row_height;
+    }
+
+    // The focused cell: a 2px accent inset ring (`.table-cell-content:focus`) and the caret.
+    if let Some((pos, cursor)) = focused {
+        if pos.row < table.rows.len() && pos.column < table.columns.len() {
+            let offset_x: f32 = table.columns[..pos.column]
+                .iter()
+                .map(|width| f32::from(*width))
+                .sum();
+            let offset_y: f32 = table.rows[..pos.row]
+                .iter()
+                .map(|height| f32::from(*height))
+                .sum();
+            let cell = Bounds::new(
+                point(left + px(1.0) + px(offset_x), top + px(1.0) + px(offset_y)),
+                size(table.columns[pos.column], table.rows[pos.row]),
+            );
+            window.paint_quad(
+                fill(translate_bounds(origin, cell), gpui::transparent_black())
+                    .border_widths(px(2.0))
+                    .border_color(options.accent),
+            );
+            if let Some(caret) = layout.table_caret_rect(block, pos, cursor) {
+                window.paint_quad(fill(translate_bounds(origin, caret), options.text_1));
+            }
+        }
     }
 }
 

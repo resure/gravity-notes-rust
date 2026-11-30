@@ -231,6 +231,37 @@ fn row_element(
         );
     }
     if !row.disabled && !row.open_folder {
+        // "Open in new window" — the original's multi-window affordance for workspaces.
+        let new_window_id = row.id.clone();
+        let new_window_app = app.clone();
+        let new_window_theme = theme.clone();
+        element = element.child(
+            div()
+                .id(("ws-switch-new-window", index))
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(22.0))
+                .h(px(22.0))
+                .flex_none()
+                .rounded(px(tokens::R_SM))
+                .cursor_pointer()
+                .text_color(theme.text_3)
+                .hover(move |this| {
+                    this.bg(new_window_theme.bg_selected_strong)
+                        .text_color(new_window_theme.text_1)
+                })
+                .child(glyph("new-window", 14.0, theme.text_3))
+                .on_click(move |_event: &gpui::ClickEvent, _window, cx: &mut App| {
+                    cx.stop_propagation();
+                    let app = new_window_app.clone();
+                    let id = new_window_id.clone();
+                    let _ = app.update(cx, move |this, cx| {
+                        this.open_workspace_in_new_window(id, cx);
+                        this.close_dialog(cx);
+                    });
+                }),
+        );
         let remove_id = row.id.clone();
         let remove_app = app.clone();
         let hover_theme = theme.clone();

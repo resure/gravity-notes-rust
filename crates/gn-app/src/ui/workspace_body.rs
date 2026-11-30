@@ -1,6 +1,6 @@
 //! `.workspace__body` — the panel row: folder rail, note list, editor (plus the panel dividers).
 
-use gpui::{Context, IntoElement, Size, div, prelude::*, px};
+use gpui::{Context, IntoElement, Size, div, prelude::*};
 
 use crate::app::GravityNotes;
 use crate::theme as tokens;

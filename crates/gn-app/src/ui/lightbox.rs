@@ -22,6 +22,8 @@
 //! * [`LightboxSession`] — a `gpui::Global` + [`render_overlay`], so `app.rs` needs one line and the
 //!   surfaces just call [`open`]. That is the wiring the native app uses.
 
+#![allow(dead_code)] // public API consumed by the editor surfaces as they land.
+
 use std::rc::Rc;
 use std::sync::Arc;
 

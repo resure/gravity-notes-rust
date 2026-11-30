@@ -4,24 +4,21 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    App, AsyncApp, Context, Entity, Focusable as _, IntoElement, Render, SharedString, Task,
+    AsyncApp, Context, Entity, Focusable as _, IntoElement, Render, SharedString, Task,
     WeakEntity, Window, WindowAppearance, div, prelude::*, px,
 };
 
 use gn_core::metadata::order_notes;
 use gn_core::storage::watch::{FolderWatcher, watch_folder};
-use gn_core::storage::{FileSystemNoteStore, NoteStore};
+use gn_core::storage::FileSystemNoteStore;
 use gn_core::tree::{FolderDisclosureMode, FolderRow, build_folder_tree, notes_in_folder};
 use gn_core::types::{NoteMeta, NotesMetadata, OtherFile, SortMode};
-use gn_core::wiki_links::extract_wiki_links;
 
 use crate::prefs::{
     AppPrefs, FontPref, PersistedState, ThemePref, WidthPref, WorkspaceUiState,
     effective_editor_font, effective_text_width,
 };
-use crate::storage::{
-    Store, WorkspaceEntry, folder_name_from_path, load_workspaces, probe_folder, touch_workspace,
-};
+use crate::storage::{Store, WorkspaceEntry, load_workspaces, probe_folder, touch_workspace};
 use crate::theme::{self, Accent, EditorFont, TextWidth, Theme, ThemeMode};
 use crate::editor::source_editor::{
     SourceEditor, SourceEditorOptions, SourceEditorTheme,
@@ -262,7 +259,7 @@ impl GravityNotes {
     }
 
     pub fn new_with(window: &mut Window, cx: &mut Context<Self>, launch: LaunchRequest) -> Self {
-        let mut persisted = PersistedState::load();
+        let persisted = PersistedState::load();
         let prefs = persisted.prefs();
         let system_dark = matches!(
             window.appearance(),
@@ -1296,10 +1293,10 @@ impl Render for GravityNotes {
                 .child(gpui::deferred(
                     gpui::canvas(
                         |_, _, _| {},
-                        move |_, _, window, cx| {
+                        move |_, _, window, _cx| {
                             let this_move = this.clone();
                             window.on_mouse_event::<gpui::MouseMoveEvent>(
-                                move |event: &gpui::MouseMoveEvent, _, window, cx| {
+                                move |event: &gpui::MouseMoveEvent, _, _window, cx| {
                                     let x = f32::from(event.position.x);
                                     let _ = this_move
                                         .update(cx, |this, cx| this.update_panel_drag(x, cx));
@@ -1370,41 +1367,6 @@ pub mod format {
         }
     }
 
-    /// A civil UTC breakdown of an epoch-ms timestamp (enough for list labels).
-    pub fn civil_from_ms(ms: i64) -> (i64, u32, u32, u32, u32) {
-        let seconds = ms.div_euclid(1000);
-        let days = seconds.div_euclid(86_400);
-        let secs_of_day = seconds.rem_euclid(86_400);
-        let (y, m, d) = civil_from_days(days);
-        let hh = (secs_of_day / 3600) as u32;
-        let mm = ((secs_of_day % 3600) / 60) as u32;
-        (y, m, d, hh, mm)
-    }
-
-    fn civil_from_days(days: i64) -> (i64, u32, u32) {
-        // Howard Hinnant's civil_from_days.
-        let z = days + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z.rem_euclid(146_097);
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let y = yoe + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-        (if m <= 2 { y + 1 } else { y }, m, d)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn civils() {
-        assert_eq!(format::civil_from_ms(0), (1970, 1, 1, 0, 0));
-        assert_eq!(format::civil_from_ms(1_735_689_600_000), (2025, 1, 1, 0, 0));
-    }
 }
 
 impl GravityNotes {

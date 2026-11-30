@@ -2342,6 +2342,361 @@ pub fn settle_gaps(mut blocks: Vec<Block>, id: usize) -> Vec<Block> {
     blocks
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Pass 3: links (⌘K), images and table cells
+// ---------------------------------------------------------------------------------------------
+
+impl EditorDocument {
+    // ----- links -------------------------------------------------------------------------
+
+    /// The link the caret/selection is in, for the ⌘K card (pre-filled URL, "Remove link").
+    pub fn link_target(&mut self) -> Option<super::link::LinkSpan> {
+        let (start, end) = self.selection.normalized();
+        if start.block >= self.blocks.len() || start.block != end.block {
+            return None;
+        }
+        if !self.blocks[start.block].is_editable()
+            || self.blocks[start.block].block_type == BlockType::Code
+        {
+            return None;
+        }
+        let doc = self.inline_doc(start.block);
+        if start == end {
+            super::link::link_at(&doc, start.offset)
+        } else {
+            super::link::link_for_selection(&doc, start.offset..end.offset)
+        }
+    }
+
+    /// Wrap the selection in a `[text](url)` link (the ⌘K card's Enter on plain text). Refused for
+    /// an empty selection, a cross-block selection, or a code block — the same cases the original
+    /// only allowed a selection inside one block for.
+    pub fn apply_link(&mut self, href: &str) -> bool {
+        let (start, end) = self.selection.normalized();
+        if start.block != end.block || start == end {
+            return false;
+        }
+        let block = start.block;
+        if block >= self.blocks.len()
+            || !self.blocks[block].is_editable()
+            || self.blocks[block].block_type == BlockType::Code
+        {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        let mut doc = self.inline_doc_owned(block);
+        doc.set_mark(start.offset..end.offset, |marks| {
+            marks.link = Some(crate::ui::inline::LinkKind::Url(href.to_string()))
+        });
+        self.set_inline(block, doc);
+        self.coalesce = None;
+        self.marked = None;
+        true
+    }
+
+    /// Set (or clear, with `None`) the link on a byte range of one block — used to re-point an
+    /// existing link from the ⌘K card and by "Remove link".
+    pub fn set_link_range(&mut self, block: usize, range: Range<usize>, href: Option<&str>) -> bool {
+        if block >= self.blocks.len()
+            || !self.blocks[block].is_editable()
+            || self.blocks[block].block_type == BlockType::Code
+        {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        let mut doc = self.inline_doc_owned(block);
+        let href = href.map(str::to_string);
+        doc.set_mark(range, |marks| {
+            marks.link = href
+                .clone()
+                .map(crate::ui::inline::LinkKind::Url);
+        });
+        self.set_inline(block, doc);
+        self.coalesce = None;
+        self.marked = None;
+        true
+    }
+
+    // ----- tables ------------------------------------------------------------------------
+
+    /// The table data of a table block.
+    pub fn table_data(&self, index: usize) -> Option<&gn_core::block_model::TableData> {
+        let block = self.blocks.get(index)?;
+        (block.block_type == BlockType::Table).then_some(())?;
+        block.table.as_ref()
+    }
+
+    /// Replace a table block's grid (toolbar actions: add/remove row/column, toggle headers).
+    /// `typing` coalesces cell keystrokes into one undo step; structural toolbar actions get their
+    /// own step.
+    fn set_table_data(
+        &mut self,
+        index: usize,
+        table: gn_core::block_model::TableData,
+        typing: bool,
+    ) -> bool {
+        let Some(block) = self.blocks.get(index) else {
+            return false;
+        };
+        if block.block_type != BlockType::Table {
+            return false;
+        }
+        self.record(if typing {
+            EditKind::Typing
+        } else {
+            EditKind::Structural
+        });
+        self.blocks[index].table = Some(table);
+        if typing {
+            self.marked = None;
+        } else {
+            self.coalesce = None;
+            self.marked = None;
+        }
+        true
+    }
+
+    /// Write one cell's inline HTML (typing coalesces into an undo run, like paragraph typing).
+    pub fn set_table_cell_html(
+        &mut self,
+        index: usize,
+        pos: super::table::CellPos,
+        html: &str,
+    ) -> bool {
+        let Some(table) = self.table_data(index).cloned() else {
+            return false;
+        };
+        let next = super::table::with_cell_html(&table, pos, html);
+        self.set_table_data(index, next, true)
+    }
+
+    /// A typed character in a cell: parse → insert at the cell caret → serialise back.
+    fn edit_table_cell_text(
+        &mut self,
+        index: usize,
+        pos: super::table::CellPos,
+        caret: usize,
+        edit: impl FnOnce(&mut InlineDoc) -> usize,
+    ) -> Option<usize> {
+        let table = self.table_data(index)?.clone();
+        let html = super::table::cell_html(&table, pos);
+        let mut doc = InlineDoc::parse(html);
+        let next_caret = edit(&mut doc);
+        let next = super::table::with_cell_html(&table, pos, &doc.to_html());
+        self.set_table_data(index, next, true);
+        Some(next_caret)
+    }
+
+    /// Insert text at a cell's caret, returning the caret after the insert.
+    pub fn insert_table_cell_text(
+        &mut self,
+        index: usize,
+        pos: super::table::CellPos,
+        caret: usize,
+        text: &str,
+    ) -> Option<usize> {
+        self.edit_table_cell_text(index, pos, caret, |doc| {
+            let len = doc.text().len();
+            let at = caret.min(len);
+            doc.apply_edit(at, at, text);
+            at + text.len()
+        })
+    }
+
+    /// Delete the character before a cell's caret, returning the new caret.
+    pub fn backspace_table_cell(
+        &mut self,
+        index: usize,
+        pos: super::table::CellPos,
+        caret: usize,
+    ) -> Option<usize> {
+        self.edit_table_cell_text(index, pos, caret, |doc| {
+            let text = doc.text();
+            let at = caret.min(text.len());
+            if at == 0 {
+                return 0;
+            }
+            let previous = prev_grapheme_boundary(&text, at);
+            let deleted = at - previous;
+            doc.apply_edit(previous, at, "");
+            at - deleted
+        })
+    }
+
+    /// Delete the character after a cell's caret, returning the caret (unchanged unless at the end).
+    pub fn delete_forward_table_cell(
+        &mut self,
+        index: usize,
+        pos: super::table::CellPos,
+        caret: usize,
+    ) -> Option<usize> {
+        self.edit_table_cell_text(index, pos, caret, |doc| {
+            let text = doc.text();
+            let at = caret.min(text.len());
+            if at >= text.len() {
+                return at;
+            }
+            let next = next_grapheme_boundary(&text, at);
+            doc.apply_edit(at, next, "");
+            at
+        })
+    }
+
+    /// Append a blank row to a table (the original's add-row button and Enter/Tab at the end).
+    /// Returns the cell to focus.
+    pub fn add_table_row(&mut self, index: usize) -> Option<super::table::CellPos> {
+        let table = self.table_data(index)?.clone();
+        let shape = super::table::shape(&table);
+        let next = self.set_table_data(
+            index,
+            gn_core::block_model::add_table_row_data(&table),
+            false,
+        );
+        next.then(|| super::table::CellPos {
+            row: shape.rows,
+            column: 0,
+        })
+    }
+
+    /// Insert a blank row after `row` (⌘Enter).
+    pub fn insert_table_row_below(
+        &mut self,
+        index: usize,
+        row: usize,
+    ) -> Option<super::table::CellPos> {
+        let table = self.table_data(index)?.clone();
+        let next = super::table::insert_row_at(&table, row);
+        self.set_table_data(index, next, false).then(|| super::table::CellPos {
+            row: row + 1,
+            column: 0,
+        })
+    }
+
+    /// Append a blank column; returns the new column index (the last one).
+    pub fn add_table_column(&mut self, index: usize) -> Option<usize> {
+        let table = self.table_data(index)?.clone();
+        let columns = super::table::shape(&table).columns;
+        let next = gn_core::block_model::add_table_column_data(&table);
+        self.set_table_data(index, next, false).then_some(columns)
+    }
+
+    /// Insert a blank column after `column` (⌘⇧Enter).
+    pub fn insert_table_column_right(
+        &mut self,
+        index: usize,
+        column: usize,
+    ) -> Option<usize> {
+        let table = self.table_data(index)?.clone();
+        let next = super::table::insert_column_at(&table, column);
+        self.set_table_data(index, next, false).then_some(column + 1)
+    }
+
+    /// Remove a row (a table keeps at least one); returns the row to focus afterwards.
+    pub fn delete_table_row(&mut self, index: usize, row: usize) -> Option<usize> {
+        let table = self.table_data(index)?.clone();
+        let shape = super::table::shape(&table);
+        if shape.rows <= 1 {
+            return None;
+        }
+        let next = gn_core::block_model::delete_table_row_data(&table, row);
+        self.set_table_data(index, next, false)
+            .then(|| row.min(shape.rows.saturating_sub(2)))
+    }
+
+    /// Remove a column (a table keeps at least one); returns the column to focus afterwards.
+    pub fn delete_table_column(&mut self, index: usize, column: usize) -> Option<usize> {
+        let table = self.table_data(index)?.clone();
+        let shape = super::table::shape(&table);
+        if shape.columns <= 1 {
+            return None;
+        }
+        let next = gn_core::block_model::delete_table_column_data(&table, column);
+        self.set_table_data(index, next, false)
+            .then(|| column.min(shape.columns.saturating_sub(2)))
+    }
+
+    /// Toggle the header-row / header-column flags (`TableBlock.tsx`'s toolbar).
+    pub fn toggle_table_header(&mut self, index: usize, row: bool) -> bool {
+        let Some(table) = self.table_data(index).cloned() else {
+            return false;
+        };
+        let next = if row {
+            super::table::toggle_header_row(&table)
+        } else {
+            super::table::toggle_header_column(&table)
+        };
+        self.set_table_data(index, next, false)
+    }
+
+    // ----- images ------------------------------------------------------------------------
+
+    /// Replace an image block's image data (alt edit, replace-source, resize). Structural: its own
+    /// undo step.
+    pub fn set_image(&mut self, index: usize, image: gn_core::block_model::ImageData) -> bool {
+        let Some(block) = self.blocks.get(index) else {
+            return false;
+        };
+        if block.block_type != BlockType::Image {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        self.blocks[index].image = Some(image);
+        self.coalesce = None;
+        self.marked = None;
+        true
+    }
+
+    /// Replace an image block's inline HTML as well (an image's html is always empty; kept for
+    /// symmetry with the other set_* helpers).
+    pub fn clear_image(&mut self, index: usize) -> bool {
+        self.set_image(index, gn_core::block_model::ImageData::default())
+    }
+
+    // ----- generic insertion (image files picked / pasted / dropped) -----------------------
+
+    /// Insert blocks in document order after the block with `after` (or at the end for `None`),
+    /// returning their ids. The anchor's depth is inherited by the inserted blocks.
+    pub fn insert_blocks_after(&mut self, after: Option<&str>, mut blocks: Vec<Block>) -> Vec<String> {
+        if blocks.is_empty() {
+            return Vec::new();
+        }
+        self.record(EditKind::Structural);
+        let ids: Vec<String> = blocks.iter().map(|block| block.id.clone()).collect();
+        let at = after
+            .and_then(|id| self.block_index(id))
+            .map(|index| index + 1)
+            .unwrap_or(self.blocks.len());
+        if let Some(anchor) = at.checked_sub(1).and_then(|index| self.blocks.get(index)) {
+            let depth = anchor.depth_or_zero();
+            for block in &mut blocks {
+                block.depth = Some(depth);
+            }
+        }
+        self.blocks.splice(at..at, blocks);
+        self.coalesce = None;
+        self.marked = None;
+        ids
+    }
+
+    /// Delete one block by id (the slash-menu image flow replaces the emptied `/image` line).
+    pub fn delete_block_id(&mut self, id: &str) -> bool {
+        let Some(index) = self.block_index(id) else {
+            return false;
+        };
+        if self.blocks.len() <= 1 {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        self.blocks.remove(index);
+        self.commit_structural(self.blocks.clone());
+        self.coalesce = None;
+        self.marked = None;
+        self.selection = self.clamp_selection(self.selection);
+        true
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Text utilities (grapheme / word aware, the same granularity the browser gave the original)
 // ---------------------------------------------------------------------------------------------

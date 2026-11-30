@@ -33,6 +33,7 @@
 pub mod decorate;
 pub mod document;
 pub mod host;
+pub mod image;
 pub mod layout;
 pub mod link;
 pub mod menus;
@@ -43,7 +44,7 @@ pub mod table;
 pub mod wiki;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
@@ -55,11 +56,21 @@ use gpui::{
     px, relative, size,
 };
 
-use gn_core::block_model::{Block, BlockColor, BlockType, DropEdge};
+use gn_core::block_model::{Block, BlockColor, BlockType, DropEdge, ImageData, TableData};
 
 use self::document::{Cursor, EditorDocument, Mark, Selection};
+use self::table::{CellPos, TableShape};
+use self::wiki::WikiSuggestItem;
 
-use self::layout::{ChromeHit, DocLayout, ShapingCache};
+use self::layout::{ChromeHit, DocLayout, ShapingCache, WikiLayout};
+
+use crate::storage::Store;
+use crate::ui::images::ImageSize;
+use crate::widgets::text_input::{InputStyle, TextInput};
+
+/// The `Alt`/`⌘`-click cursor style: the chip turns into a pointer while the platform modifier is
+/// held (`.gn-block-editor_mod-pressed .wiki-link`).
+const IMAGE_BUTTON_SIZE: f32 = 24.0;
 pub use self::host::BlockEditorHost;
 pub use self::render::{paint_document, ChromeState};
 use self::menus::{BlockMenuPage, MenuAnchor};
@@ -231,6 +242,12 @@ impl BlockEditorOptions {
             a: self.accent.a * 0.14,
             ..self.accent
         }
+    }
+
+    /// The wash behind a `[[wiki link]]` chip: the link ink at 9% over the paper, the same recipe
+    /// as `mark`'s accent-soft (`color-mix` against `--bg-paper`).
+    pub fn chip_wash(&self) -> Hsla {
+        blend_over(self.link, self.bg_paper, 0.09)
     }
 
     /// The width the whole column may occupy, given how much the parent offers.
@@ -406,6 +423,54 @@ struct DragState {
     pointer: Point<Pixels>,
 }
 
+/// The open `[[` note picker (`WikiSuggestMenu.tsx`).
+#[derive(Clone, Debug)]
+struct WikiMenuState {
+    /// The block the `[[` was typed in.
+    block_id: String,
+    /// Byte offset of the first `[` in that block's plain text.
+    anchor: usize,
+    query: String,
+    active: usize,
+}
+
+impl WikiMenuState {
+    fn block_index(&self, document: &EditorDocument) -> Option<usize> {
+        document.block_index(&self.block_id)
+    }
+}
+
+/// The image whose alt text is being edited: a floating field under the picture.
+struct AltEditState {
+    block_id: String,
+    input: Entity<crate::widgets::text_input::TextInput>,
+}
+
+/// The ⌘K card: a URL field plus "Open" / "Remove link".
+struct LinkEditorState {
+    block_id: String,
+    /// The link (or selection) range the card applies to, in that block's plain text.
+    range: std::ops::Range<usize>,
+    /// Whether `range` was an existing link (the field is pre-filled and "Remove link" is live).
+    existing: bool,
+    input: Entity<crate::widgets::text_input::TextInput>,
+}
+
+/// The table cell the caret is editing.
+#[derive(Clone, Debug)]
+struct TableEditState {
+    block_id: String,
+    pos: CellPos,
+    /// Caret byte offset inside the cell's plain text.
+    cursor: usize,
+}
+
+impl TableEditState {
+    fn block_index(&self, document: &EditorDocument) -> Option<usize> {
+        document.block_index(&self.block_id)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The editor entity
 // ---------------------------------------------------------------------------------------------
@@ -446,12 +511,31 @@ pub struct BlockEditor {
     toolbar_anchor: Option<MenuAnchor>,
     /// The open menu card's rectangle in the editor root's own coordinates (outside-click close).
     menu_rect_local: Option<(f32, f32, f32, f32)>,
+    /// The alt-text field's rectangle in the editor root's own coordinates.
+    alt_rect_local: Option<(f32, f32, f32, f32)>,
+    /// The ⌘K card's rectangle in the editor root's own coordinates.
+    link_rect_local: Option<(f32, f32, f32, f32)>,
     /// The debug harness's one-shot state request (`GN_BLOCK_DEBUG`), consumed after the first
     /// layout pass so a screenshot can show menus/gutters that need a pointer or a keystroke.
     #[cfg(debug_assertions)]
     debug_applied: bool,
     /// The workspace data: attachment store, note list for wiki links, host callbacks.
     host: BlockEditorHost,
+    /// Intrinsic sizes of decoded attachment images (refreshed during layout, so an image block
+    /// reserves the right aspect ratio before pixels arrive).
+    image_sizes: HashMap<String, ImageSize>,
+    /// The image block under the pointer (reveals its hover controls).
+    hover_image: Option<String>,
+    /// The table block under the pointer (reveals its hover toolbar and add strips).
+    hover_table: Option<String>,
+    /// The `[[` note picker, when open.
+    wiki_menu: Option<WikiMenuState>,
+    /// The image alt-text field, when open.
+    alt_edit: Option<AltEditState>,
+    /// The ⌘K link card, when open.
+    link_editor: Option<LinkEditorState>,
+    /// The table cell being edited (caret painting + key routing).
+    table_edit: Option<TableEditState>,
     /// The app-wide keystroke interceptor that claims Escape/⌘D while this editor is focused.
     _keystroke_claims: Option<gpui::Subscription>,
 }
@@ -517,7 +601,16 @@ impl BlockEditor {
             block_menu: None,
             toolbar_anchor: None,
             menu_rect_local: None,
+            alt_rect_local: None,
+            link_rect_local: None,
             host: BlockEditorHost::default(),
+            image_sizes: HashMap::new(),
+            hover_image: None,
+            hover_table: None,
+            wiki_menu: None,
+            alt_edit: None,
+            link_editor: None,
+            table_edit: None,
             #[cfg(debug_assertions)]
             debug_applied: false,
         }
@@ -534,6 +627,12 @@ impl BlockEditor {
         self.handle_press = None;
         self.drag = None;
         self.hover_handle = None;
+        self.wiki_menu = None;
+        self.alt_edit = None;
+        self.link_editor = None;
+        self.table_edit = None;
+        self.hover_image = None;
+        self.hover_table = None;
         cx.notify();
     }
 
@@ -548,6 +647,9 @@ impl BlockEditor {
         if self.host.same_data(&host) {
             self.host = host;
             return;
+        }
+        if self.host.store_id() != host.store_id() {
+            self.image_sizes.clear();
         }
         self.host = host;
         self.shaping.clear();
@@ -603,6 +705,9 @@ impl BlockEditor {
     fn after_edit(&mut self, cx: &mut Context<Self>) {
         if self.slash.is_some() {
             self.sync_slash_after_edit();
+        }
+        if self.wiki_menu.is_some() {
+            self.sync_wiki_after_edit();
         }
         if let Some(on_change) = &self.on_change {
             let blocks = self.document.blocks().to_vec();
@@ -870,6 +975,12 @@ impl BlockEditor {
             cx.notify();
             return;
         }
+        // Image is the one row that opens the file picker: the original deletes the `/image` text
+        // and inserts the picture(s) after it instead of turning the line into a placeholder.
+        if item.block_type == BlockType::Image {
+            self.apply_image_slash(block, start..end, cx);
+            return;
+        }
         self.document
             .apply_slash_item(block, start..end, item.block_type);
         self.after_edit(cx);
@@ -1079,6 +1190,40 @@ impl BlockEditor {
         let Some(layout) = self.layout.clone() else {
             return;
         };
+        let hovered_image = layout
+            .image_at(local)
+            .map(|block| block.index)
+            .and_then(|index| self.document.block(index))
+            .map(|block| block.id.clone());
+        if hovered_image != self.hover_image {
+            self.hover_image = hovered_image;
+            cx.notify();
+        }
+        // The table hover target includes the toolbar above the grid and the two add strips, so the
+        // controls do not vanish while the pointer travels from the table onto them.
+        let hovered_table = layout
+            .blocks
+            .iter()
+            .find(|block| {
+                block.block_type == BlockType::Table
+                    && layout.table_grid_rect(block).is_some_and(|grid| {
+                        let envelope = Bounds::new(
+                            point(grid.left() - px(20.0), grid.top() - px(48.0)),
+                            size(
+                                grid.size.width + px(40.0),
+                                grid.size.height + px(68.0),
+                            ),
+                        );
+                        envelope.contains(&local)
+                    })
+            })
+            .map(|block| block.index)
+            .and_then(|index| self.document.block(index))
+            .map(|block| block.id.clone());
+        if hovered_table != self.hover_table {
+            self.hover_table = hovered_table;
+            cx.notify();
+        }
         let Some(block) = layout.block_at_point(local) else {
             return;
         };
@@ -1281,6 +1426,7 @@ impl BlockEditor {
     fn close_menus(&mut self) {
         self.slash = None;
         self.block_menu = None;
+        self.wiki_menu = None;
         self.toolbar_anchor = None;
         self.menu_rect_local = None;
     }
@@ -1308,6 +1454,37 @@ impl BlockEditor {
             }
             "escape" => {
                 self.close_slash();
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Keys the open `[[` picker consumes: arrows move the highlight, Enter/Tab insert, Escape
+    /// dismisses. Ordinary text types through and re-filters in `after_edit`.
+    fn on_wiki_menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match key {
+            "up" | "down" => {
+                let count = self.wiki_items().len();
+                if let Some(menu) = &mut self.wiki_menu {
+                    if count > 0 {
+                        menu.active = if key == "up" {
+                            (menu.active + count - 1) % count
+                        } else {
+                            (menu.active + 1) % count
+                        };
+                    }
+                }
+                cx.notify();
+                true
+            }
+            "enter" | "tab" => {
+                self.apply_active_wiki_item(cx);
+                true
+            }
+            "escape" => {
+                self.close_wiki_menu();
                 cx.notify();
                 true
             }
@@ -1550,7 +1727,12 @@ impl BlockEditor {
     /// Apply a one-shot UI state from `GN_BLOCK_DEBUG` after the first layout pass, so screenshots
     /// can show surfaces that otherwise need a pointer or a keystroke. Accepted values:
     /// `slash[:query]`, `blockmenu[:turn|:color]`, `toolbar[:start-end]`, `hover[:index]`,
-    /// `drag[:root-target-edge]`. The normal UI paths remain the only way a user reaches these.
+    /// `drag[:root-target-edge]`, and the pass-3 states:
+    /// `wikimenu[:query]` (the `[[` picker over the first wiki link),
+    /// `image[:alt]` (hover the first image block, or open its alt field),
+    /// `table[:row-column]` (caret in a cell of the first table),
+    /// `linkeditor` (wrap a word of the first text block in a link and open the ⌘K card).
+    /// The normal UI paths remain the only way a user reaches these.
     #[cfg(debug_assertions)]
     fn apply_debug_request(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         use std::sync::OnceLock;
@@ -1629,6 +1811,97 @@ impl BlockEditor {
                 let index = clamp_index(argument.parse::<usize>().unwrap_or(2));
                 self.hover_handle = self.document.block(index).map(|block| block.id.clone());
             }
+            "wikimenu" => {
+                let found = self.document.blocks().iter().enumerate().find_map(|(index, block)| {
+                    let text = self.document.text_of_cached(index);
+                    decorate::wiki_spans(&text)
+                        .first()
+                        .map(|span| (index, span.range.start, span.range.end))
+                });
+                let Some((index, start, end)) = found else {
+                    return;
+                };
+                self.document
+                    .set_cursor(Cursor::new(index, (start + 2 + argument.len()).min(end)), false);
+                self.open_wiki_menu(index, start);
+                if let Some(menu) = &mut self.wiki_menu {
+                    menu.query = argument;
+                    menu.active = 0;
+                }
+            }
+            "image" => {
+                let found = self.document.blocks().iter().enumerate().find_map(|(index, block)| {
+                    (block.block_type == BlockType::Image && block.image.is_some()).then_some(index)
+                });
+                let Some(index) = found else {
+                    return;
+                };
+                let Some(id) = self.document.block(index).map(|block| block.id.clone()) else {
+                    return;
+                };
+                if argument.eq_ignore_ascii_case("alt") {
+                    self.begin_alt_edit(index, _window, cx);
+                } else {
+                    self.hover_image = Some(id);
+                }
+            }
+            "table" => {
+                let found = self
+                    .document
+                    .blocks()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, block)| {
+                        (block.block_type == BlockType::Table).then_some(index)
+                    });
+                let Some(index) = found else {
+                    return;
+                };
+                let shape = self
+                    .document
+                    .table_data(index)
+                    .map(table::shape)
+                    .unwrap_or(TableShape { rows: 1, columns: 1 });
+                let (row, column) = argument
+                    .split_once('-')
+                    .map(|(row, column)| {
+                        (
+                            row.parse::<usize>().unwrap_or(0),
+                            column.parse::<usize>().unwrap_or(0),
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                let pos = CellPos {
+                    row: row.min(shape.rows.saturating_sub(1)),
+                    column: column.min(shape.columns.saturating_sub(1)),
+                };
+                self.begin_table_edit(index, pos, 0, cx);
+                self.hover_table = self.document.block(index).map(|block| block.id.clone());
+            }
+            "linkeditor" => {
+                let found = self.document.blocks().iter().enumerate().find_map(|(index, block)| {
+                    (block.block_type == BlockType::Text
+                        && !self.document.text_of_cached(index).trim().is_empty())
+                    .then_some(index)
+                });
+                let Some(index) = found else {
+                    return;
+                };
+                let len = self.document.text_of_cached(index).len();
+                let end = self.document.text_of_cached(index)
+                    .char_indices()
+                    .take(24)
+                    .find_map(|(offset, ch)| {
+                        (offset > 0 && !ch.is_alphanumeric()).then_some(offset)
+                    })
+                    .unwrap_or(len.min(16));
+                self.document.set_selection(Selection {
+                    anchor: Cursor::new(index, 0),
+                    focus: Cursor::new(index, end.min(len)),
+                });
+                self.document.apply_link("https://example.com");
+                self.open_link_editor(_window, cx);
+            }
             "drag" => {
                 let root = clamp_index(argument.parse::<usize>().unwrap_or(2));
                 let target = clamp_index(root + 2);
@@ -1666,14 +1939,43 @@ impl BlockEditor {
     fn measure_document(
         &mut self,
         width: Pixels,
-        focused_block: Option<usize>,
+        focused: Option<Cursor>,
         window: &mut Window,
+        cx: &mut App,
     ) -> Rc<DocLayout> {
+        // Reserve each image block's real aspect ratio as soon as its bytes have decoded; the
+        // images module repaints when a decode lands, so the first frames may still be placeholders.
+        if let Some(store) = self.host.store.clone() {
+            for block in self.document.blocks() {
+                if block.block_type != BlockType::Image {
+                    continue;
+                }
+                let Some(image) = block.image.as_ref() else {
+                    continue;
+                };
+                if self.image_sizes.contains_key(&image.src)
+                    || !crate::ui::images::is_attachment_ref(&image.src)
+                {
+                    continue;
+                }
+                if let Some((_, Some(size))) =
+                    crate::ui::images::loaded_render_image(cx, &store, &image.src)
+                {
+                    self.image_sizes.insert(image.src.clone(), size);
+                }
+            }
+        }
+        let wiki = WikiLayout {
+            notes: &self.host.notes,
+            note_id: &self.host.note_id,
+        };
         let layout = layout::layout_document(
             &mut self.document,
             &self.options,
             width,
-            focused_block,
+            focused,
+            &self.image_sizes,
+            &wiki,
             window,
             &mut self.shaping,
         );
@@ -1739,6 +2041,12 @@ impl BlockEditor {
         let key = keystroke.key.clone();
         let lower = key.to_ascii_lowercase();
 
+        // The ⌘K card's field owns the keyboard while it is open (Enter/Escape go through its own
+        // callbacks); nothing here should also see the keystroke.
+        if self.link_editor.is_some() {
+            return;
+        }
+
         if cmd {
             // A block selection keeps the keyboard: the chords act on whole blocks (the original's
             // document-level listener), not on a caret there is none of.
@@ -1755,6 +2063,16 @@ impl BlockEditor {
             return;
         }
 
+        // A table cell being edited owns the keys (typing, Tab/Shift-Tab, Enter, arrows).
+        if self.table_edit.is_some() && self.on_table_key(&key, shift, cmd, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        // The `[[` picker: arrows walk the rows, Enter/Tab insert, Escape dismisses.
+        if self.wiki_menu.is_some() && self.on_wiki_menu_key(&key, cx) {
+            cx.stop_propagation();
+            return;
+        }
         // An open block menu walks its rows with the arrows and activates with Enter.
         if self.block_menu.is_some() && self.on_block_menu_key(&key, cx) {
             cx.stop_propagation();
@@ -1773,6 +2091,9 @@ impl BlockEditor {
         if self.slash.is_some() && matches!(key.as_str(), "left" | "right" | "home" | "end") {
             // Moving the caret away from the trigger ends the menu, as it does in the original.
             self.close_slash();
+        }
+        if self.wiki_menu.is_some() && matches!(key.as_str(), "left" | "right" | "home" | "end") {
+            self.sync_wiki_after_edit();
         }
 
         // ⌥ is word movement (and ⌥-typing is left to the platform, so accents still work).
@@ -1896,10 +2217,19 @@ impl BlockEditor {
             _ => {
                 if let Some(chars) = keystroke.key_char.as_deref() {
                     if !chars.is_empty() && !chars.chars().all(|ch| ch.is_control()) {
+                        // Typing while a cell is focused edits that cell, not the block's text.
+                        if self.table_edit.is_some() {
+                            self.type_table_cell(chars, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
                         let trigger = self.slash_trigger_for(chars);
+                        let wiki_trigger = self.wiki_trigger_for(chars);
                         self.document.insert_text(chars);
                         if let Some((block, anchor)) = trigger {
                             self.open_slash_at(block, anchor, chars.len());
+                        } else if let Some((block, anchor)) = wiki_trigger {
+                            self.open_wiki_menu(block, anchor);
                         }
                         self.after_edit(cx);
                     } else {
@@ -1957,6 +2287,17 @@ impl BlockEditor {
                 self.after_edit(cx);
                 return true;
             }
+        }
+        // ⌘K: the link card (wraps the selection, or edits the link under the caret).
+        if lower == "k" && !shift && !alt {
+            return self.open_link_editor(window, cx);
+        }
+        // ⌘↵ on a `[[wiki link]]` follows it, like ⌘-click.
+        if key == "enter" && !shift && !alt {
+            if self.follow_wiki_link_at_caret(cx) {
+                return true;
+            }
+            return false;
         }
         match lower {
             "z" => {
@@ -2130,6 +2471,11 @@ impl BlockEditor {
     }
 
     fn paste_from_clipboard(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // A copied bitmap (a screenshot, an image copied from a browser) becomes an attachment and
+        // an image block; plain text takes the normal paste path.
+        if self.paste_clipboard_image(cx) {
+            return;
+        }
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
@@ -2177,6 +2523,35 @@ impl BlockEditor {
                 return;
             }
         }
+
+        // ---- images: click-to-zoom (the hover controls are overlay buttons) ----
+        if let Some(index) = self.image_at_point(event.position) {
+            self.close_menus();
+            self.open_image_lightbox(index, window, cx);
+            return;
+        }
+
+        // ---- table cells: put the caret inside the clicked cell ----
+        if let Some(hit) = layout.table_cell_at(local) {
+            let valid = self
+                .document
+                .table_data(hit.block)
+                .map(|table| {
+                    let shape = table::shape(table);
+                    hit.pos.row < shape.rows && hit.pos.column < shape.columns
+                })
+                .unwrap_or(false);
+            if valid {
+                let offset = layout
+                    .block(hit.block)
+                    .map(|block| layout.table_cell_offset(block, hit.pos, local))
+                    .unwrap_or(0);
+                self.begin_table_edit(hit.block, hit.pos, offset, cx);
+                self.is_selecting = false;
+                return;
+            }
+        }
+        self.table_edit = None;
 
         // ---- the interactive chrome inside a block ----
         if let Some(hit) = layout.chrome_at(local) {
@@ -2259,6 +2634,28 @@ impl BlockEditor {
                 cursor = fallback;
             }
         }
+        // A click on a `[[wiki link]]` chip follows it (the link renders raw while the caret is
+        // inside, so this is also how ⌘-click behaves); shift-click still extends a selection.
+        if event.click_count == 1 && !event.modifiers.shift {
+            let link = layout
+                .wiki_link_at(cursor.block, cursor.offset)
+                .cloned()
+                .or_else(|| {
+                    // A click on the chip's left/right edge can land on the surrounding word; the
+                    // caret's block text decides whether it touched a link.
+                    None::<layout::WikiLinkView>
+                });
+            if let Some(link) = link {
+                let target = link.target;
+                if let Some(callback) = self.host.on_open_wiki.clone() {
+                    self.document.set_cursor(cursor, false);
+                    callback(&target, cx);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
         if event.click_count >= 3 {
             self.document.select_block_at(cursor.block);
         } else if event.click_count == 2 {
@@ -2403,24 +2800,40 @@ impl BlockEditor {
         }
     }
 
-    /// A window-level mouse-down: dismiss an open menu when the press is outside its card.
-    fn on_window_mouse_down(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.slash.is_none() && self.block_menu.is_none() {
-            return;
-        }
-        let Some(rect) = self.menu_rect_local else {
-            self.close_menus();
-            cx.notify();
-            return;
-        };
+    /// A window-level mouse-down: dismiss an open menu/card when the press is outside it.
+    fn on_window_mouse_down(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let origin = self.scroll_handle.bounds().origin;
         let local = point(position.x - origin.x, position.y - origin.y);
-        let outside = f32::from(local.x) < rect.0
-            || f32::from(local.x) > rect.2
-            || f32::from(local.y) < rect.1
-            || f32::from(local.y) > rect.3;
-        if outside {
-            self.close_menus();
+        let outside = |rect: Option<(f32, f32, f32, f32)>| -> bool {
+            match rect {
+                Some(rect) => {
+                    f32::from(local.x) < rect.0
+                        || f32::from(local.x) > rect.2
+                        || f32::from(local.y) < rect.1
+                        || f32::from(local.y) > rect.3
+                }
+                None => true,
+            }
+        };
+        if self.slash.is_some() || self.block_menu.is_some() || self.wiki_menu.is_some() {
+            if outside(self.menu_rect_local) {
+                self.close_menus();
+                self.close_wiki_menu();
+                cx.notify();
+            }
+        }
+        if self.alt_edit.is_some() && outside(self.alt_rect_local) {
+            self.alt_edit = None;
+            cx.notify();
+        }
+        if self.link_editor.is_some() && outside(self.link_rect_local) {
+            self.link_editor = None;
+            self.focus_handle.focus(window);
             cx.notify();
         }
     }
@@ -2497,6 +2910,1004 @@ impl BlockEditor {
         self.document.move_selection_blocks(1);
         self.after_edit(cx);
     }
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// PASS 3: images, wiki links, the ⌘K link card and table cells
+// ---------------------------------------------------------------------------------------------
+
+/// What a file picker is for: insert an image after a block, or replace an existing image's source.
+enum ImagePick {
+    Insert {
+        /// Insert after this block id (or the caret's block / document end when `None`).
+        anchor: Option<String>,
+        /// A `/image` trigger block to remove once the picture has been stored (the original
+        /// replaces the empty `/image` line rather than leaving a blank row above the picture).
+        remove_anchor: Option<String>,
+    },
+    Replace {
+        block_id: String,
+    },
+}
+
+#[allow(dead_code)]
+impl BlockEditor {
+    // =========================================================================================
+    // Shared
+    // =========================================================================================
+
+    fn block_index_at_point(&self, position: Point<Pixels>) -> Option<usize> {
+        let local = self.local_point(position)?;
+        let layout = self.layout.as_ref()?;
+        layout.block_at_point(local).map(|block| block.index)
+    }
+
+    /// The current block id and index, when the caret is inside a live block.
+    fn caret_block(&self) -> Option<(usize, String)> {
+        let index = self.caret().block;
+        let block = self.document.block(index)?;
+        Some((index, block.id.clone()))
+    }
+
+    // =========================================================================================
+    // Images
+    // =========================================================================================
+
+    /// The image block under a window position, if any.
+    fn image_at_point(&self, position: Point<Pixels>) -> Option<usize> {
+        let local = self.local_point(position)?;
+        let layout = self.layout.as_ref()?;
+        layout.image_at(local).map(|block| block.index)
+    }
+
+    /// Click-to-zoom: open the shared lightbox on an image block's attachment.
+    fn open_image_lightbox(&mut self, block_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(block) = self.document.block(block_index) else {
+            return;
+        };
+        let Some(store) = self.host.store.clone() else {
+            return;
+        };
+        let Some(image) = block.image.clone() else {
+            return;
+        };
+        if !crate::ui::images::is_attachment_ref(&image.src) {
+            return;
+        }
+        let alt = image.alt.clone().unwrap_or_default();
+        // The first click may only START the decode; the images module asks the surface to repaint
+        // when it lands, so a second click opens the overlay.
+        if !crate::ui::lightbox::open_attachment(cx, window, &store, &image.src, &alt) {
+            let _ = crate::ui::images::loaded_render_image(cx, &store, &image.src);
+        }
+    }
+
+    /// Open the floating alt-text field under an image.
+    fn begin_alt_edit(&mut self, block_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(block) = self.document.block(block_index).cloned() else {
+            return;
+        };
+        let Some(image) = block.image.clone() else {
+            return;
+        };
+        let style = self.text_input_style(13.0, 18.0);
+        let editor = cx.entity();
+        let submit_editor = editor.clone();
+        let escape_editor = editor.clone();
+        let blur_editor = editor.clone();
+        let input = cx.new(|cx| {
+            TextInput::new(style, cx)
+                .placeholder("Describe this image (alt text)\u{2026}")
+                .on_submit(move |window, cx| {
+                    let _ = submit_editor.update(cx, |editor, cx| editor.commit_alt_edit(window, cx));
+                })
+                .on_escape(move |_window, cx| {
+                    let _ = escape_editor.update(cx, |editor, cx| {
+                        editor.alt_edit = None;
+                        cx.notify();
+                    });
+                })
+                .on_blur(move |window, cx| {
+                    let _ = blur_editor.update(cx, |editor, cx| editor.commit_alt_edit(window, cx));
+                })
+        });
+        let seeded = image.alt.clone().unwrap_or_default();
+        let _ = input.update(cx, |input, cx| input.set_text(seeded, cx));
+        self.alt_edit = Some(AltEditState {
+            block_id: block.id,
+            input: input.clone(),
+        });
+        let _ = input.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Commit the alt field (Enter / blur), then close it and give the editor its keyboard back.
+    fn commit_alt_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.alt_edit.take() else {
+            return;
+        };
+        let value = state.input.read(cx).content().trim().to_string();
+        if let Some(index) = self.document.block_index(&state.block_id) {
+            if let Some(image) = self.document.block(index).and_then(|block| block.image.clone()) {
+                let alt = match value.is_empty() {
+                    true => None,
+                    false => Some(value),
+                };
+                if alt != image.alt {
+                    let mut next = image;
+                    next.alt = alt;
+                    if self.document.set_image(index, next) {
+                        self.after_edit(cx);
+                    }
+                }
+            }
+        }
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    /// Replace an image block's source with a freshly stored attachment; the old bytes stay on disk
+    /// (the attachments manager owns deletion), matching how replacing a file never deletes it.
+    fn replace_image_source(&mut self, block_id: &str, reference: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.document.block_index(block_id) else {
+            return;
+        };
+        let Some(image) = self.document.block(index).and_then(|block| block.image.clone()) else {
+            return;
+        };
+        let next = image::replaced_image(&image, reference);
+        if self.document.set_image(index, next) {
+            self.after_edit(cx);
+        }
+        if let Some(store) = self.host.store.clone() {
+            crate::ui::images::invalidate(cx, &store, &image.src);
+            crate::ui::images::prefetch_render_images(cx, &store, &[reference.to_string()]);
+        }
+    }
+
+    fn text_input_style(&self, font_size: f32, line_height: f32) -> InputStyle {
+        InputStyle {
+            font_family: crate::theme::UI_FONT.into(),
+            font_weight: gpui::FontWeight::NORMAL,
+            font_size,
+            line_height,
+            text_color: self.options.text_1,
+            placeholder_color: self.options.text_4,
+            selection_color: self.options.accent_selection,
+            caret_color: self.options.text_1,
+        }
+    }
+
+    /// Show the native file picker and store whatever images were chosen in `Attachments/`.
+    fn start_image_picker(&mut self, purpose: ImagePick, cx: &mut Context<Self>) {
+        let Some(store) = self.host.store.clone() else {
+            return;
+        };
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Choose an image".into()),
+        });
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+            let paths = match receiver.await {
+                Ok(Ok(Some(paths))) => paths,
+                _ => return,
+            };
+            let store = store.clone();
+            let stored = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut out: Vec<String> = Vec::new();
+                    for path in paths {
+                        if !image::is_image_path(&path) {
+                            continue;
+                        }
+                        let Ok(bytes) = std::fs::read(&path) else {
+                            continue;
+                        };
+                        let data = gn_core::types::AttachmentData {
+                            name: image::attachment_name(&path),
+                            bytes,
+                        };
+                        if let Ok(reference) = store.write_attachment(data) {
+                            out.push(reference);
+                        }
+                    }
+                    out
+                })
+                .await;
+            if stored.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |editor, cx| match purpose {
+                ImagePick::Insert {
+                    anchor,
+                    remove_anchor,
+                } => editor.insert_images_after(
+                    anchor.as_deref(),
+                    remove_anchor.as_deref(),
+                    stored,
+                    cx,
+                ),
+                ImagePick::Replace { block_id } => {
+                    if let Some(reference) = stored.first() {
+                        editor.replace_image_source(&block_id, reference, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Insert image blocks for stored attachment refs after `anchor`, prefetch their pixels, and
+    /// make the first one the block selection so the user sees what arrived.
+    fn insert_images_after(
+        &mut self,
+        anchor: Option<&str>,
+        remove_anchor: Option<&str>,
+        references: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if references.is_empty() {
+            return;
+        }
+        let depth = anchor
+            .and_then(|id| self.document.block_by_id(id))
+            .map(|block| block.depth_or_zero())
+            .unwrap_or(0);
+        let blocks: Vec<Block> = references
+            .iter()
+            .map(|reference| image::image_block(reference, None, depth))
+            .collect();
+        let ids = self.document.insert_blocks_after(anchor, blocks);
+        if let Some(remove_anchor) = remove_anchor {
+            self.document.delete_block_id(remove_anchor);
+        }
+        if let (Some(store), Some(first)) = (self.host.store.clone(), ids.first()) {
+            crate::ui::images::prefetch_render_images(cx, &store, &references);
+            if let Some(index) = self.document.block_index(first) {
+                self.select_block(index);
+            }
+        }
+        self.after_edit(cx);
+    }
+
+    /// Paste an image copied to the clipboard (a bitmap, e.g. a screenshot): store it as an
+    /// attachment and insert an image block after the caret's block.
+    fn paste_clipboard_image(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(store) = self.host.store.clone() else {
+            return false;
+        };
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        let image = item.entries().iter().find_map(|entry| match entry {
+            gpui::ClipboardEntry::Image(image) if !image.bytes.is_empty() => Some(image.clone()),
+            _ => None,
+        });
+        let Some(image) = image else {
+            return false;
+        };
+        let extension = match image.format {
+            gpui::ImageFormat::Png => "png",
+            gpui::ImageFormat::Jpeg => "jpg",
+            gpui::ImageFormat::Webp => "webp",
+            gpui::ImageFormat::Gif => "gif",
+            gpui::ImageFormat::Svg => "svg",
+            gpui::ImageFormat::Bmp => "bmp",
+            gpui::ImageFormat::Tiff => "tiff",
+        };
+        let data = gn_core::types::AttachmentData {
+            name: format!("pasted-image-{}.{extension}", crate::storage::now_ms()),
+            bytes: image.bytes,
+        };
+        let anchor = self.caret_block().map(|(_, id)| id);
+        let depth = anchor
+            .as_deref()
+            .and_then(|id| self.document.block_by_id(id))
+            .map(|block| block.depth_or_zero())
+            .unwrap_or(0);
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+            let stored = cx
+                .background_executor()
+                .spawn(async move { store.write_attachment(data).ok() })
+                .await;
+            let Some(reference) = stored else {
+                return;
+            };
+            let _ = this.update(cx, |editor, cx| {
+                editor.insert_images_after(anchor.as_deref(), None, vec![reference], cx);
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// Files dropped from Finder/the OS: store the images and insert them after the block under the
+    /// pointer (or the caret's block when the pointer is over a gap).
+    fn drop_external_images(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = self.host.store.clone() else {
+            return;
+        };
+        let images: Vec<std::path::PathBuf> = paths
+            .into_iter()
+            .filter(|path| image::is_image_path(path))
+            .collect();
+        if images.is_empty() {
+            return;
+        }
+        let anchor = self
+            .block_index_at_point(position)
+            .or_else(|| Some(self.caret().block))
+            .and_then(|index| self.document.block(index).map(|block| block.id.clone()));
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+            let store = store.clone();
+            let stored = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut out: Vec<String> = Vec::new();
+                    for path in images {
+                        let Ok(bytes) = std::fs::read(&path) else {
+                            continue;
+                        };
+                        let data = gn_core::types::AttachmentData {
+                            name: image::attachment_name(&path),
+                            bytes,
+                        };
+                        if let Ok(reference) = store.write_attachment(data) {
+                            out.push(reference);
+                        }
+                    }
+                    out
+                })
+                .await;
+            if stored.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |editor, cx| {
+                editor.insert_images_after(anchor.as_deref(), None, stored, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// The slash menu's Image row: delete the `/image` query text and open the picker; the empty
+    /// trigger block is replaced by the first picture (the original's post-pick cleanup).
+    fn apply_image_slash(
+        &mut self,
+        block: usize,
+        range: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(block_data) = self.document.block(block).cloned() else {
+            return;
+        };
+        let text_len = self.document.text_of(block).len();
+        let start = range.start.min(text_len);
+        let end = range.end.min(text_len);
+        self.document
+            .replace_text_range(Cursor::new(block, start), Cursor::new(block, end), "");
+        let remaining = self.document.text_of(block);
+        let empty_trigger = remaining.trim().is_empty().then(|| block_data.id.clone());
+        self.after_edit(cx);
+        self.start_image_picker(
+            ImagePick::Insert {
+                anchor: Some(block_data.id.clone()),
+                remove_anchor: empty_trigger,
+            },
+            cx,
+        );
+    }
+
+    // =========================================================================================
+    // Wiki links: chips, the `[[` picker, following
+    // =========================================================================================
+
+    /// The picker's filtered rows (`wikiItemsFor`).
+    fn wiki_items(&self) -> Vec<WikiSuggestItem> {
+        match &self.wiki_menu {
+            Some(menu) => wiki::suggest_items(&menu.query, &self.host.notes, &self.host.note_id),
+            None => Vec::new(),
+        }
+    }
+
+    /// Open the `[[` picker at a trigger anchor (the byte offset of the first `[`).
+    fn open_wiki_menu(&mut self, block: usize, anchor: usize) {
+        let Some(block) = self.document.block(block) else {
+            return;
+        };
+        let block_id = block.id.clone();
+        self.wiki_menu = Some(WikiMenuState {
+            block_id,
+            anchor,
+            query: String::new(),
+            active: 0,
+        });
+        self.slash = None;
+        self.block_menu = None;
+    }
+
+    fn close_wiki_menu(&mut self) {
+        self.wiki_menu = None;
+    }
+
+    /// Keep the picker in step with what has been typed since `[[`, or dismiss it
+    /// (`syncWikiMenu`): a bracket/newline in the query, a caret back before the trigger, or a
+    /// missing trigger all close it.
+    fn sync_wiki_after_edit(&mut self) {
+        let Some(menu) = self.wiki_menu.clone() else {
+            return;
+        };
+        let Some(index) = menu.block_index(&self.document) else {
+            self.wiki_menu = None;
+            return;
+        };
+        let text = self.document.text_of(index);
+        let caret = self.document.caret();
+        if caret.block != index {
+            self.wiki_menu = None;
+            return;
+        }
+        let Some(query) = wiki::live_query(&text, menu.anchor, caret.offset) else {
+            self.wiki_menu = None;
+            return;
+        };
+        if query != menu.query {
+            if let Some(state) = &mut self.wiki_menu {
+                state.query = query;
+                state.active = 0;
+            }
+        }
+    }
+
+    /// Return the `[[` trigger that a just-typed character completed, if any.
+    fn wiki_trigger_for(&mut self, chars: &str) -> Option<(usize, usize)> {
+        if chars != "[" || self.wiki_menu.is_some() || self.slash.is_some() || self.block_selection.is_some() {
+            return None;
+        }
+        let caret = self.caret();
+        let block = self.document.block(caret.block)?;
+        if block.block_type == BlockType::Code {
+            return None;
+        }
+        let text = self.document.text_of(caret.block);
+        let anchor = wiki::trigger_anchor(&text, caret.offset, false)?;
+        Some((caret.block, anchor))
+    }
+
+    /// Apply the highlighted `[[` row: replace exactly `[[` + query with `[[target]]`.
+    fn apply_wiki_item(&mut self, item: WikiSuggestItem, cx: &mut Context<Self>) {
+        let Some(state) = self.wiki_menu.take() else {
+            return;
+        };
+        let Some(index) = state.block_index(&self.document) else {
+            cx.notify();
+            return;
+        };
+        let target = wiki::insert_target(&item, &self.host.notes);
+        if target.is_empty() {
+            cx.notify();
+            return;
+        }
+        let text = self.document.text_of(index);
+        let start = state.anchor.min(text.len());
+        let end = (state.anchor + 2 + state.query.len()).min(text.len());
+        if text.get(start..start + 2) != Some("[[") {
+            cx.notify();
+            return;
+        }
+        let literal = wiki::link_text(&target);
+        self.document.replace_text_range(
+            Cursor::new(index, start),
+            Cursor::new(index, end),
+            &literal,
+        );
+        let caret_at = start + literal.len();
+        self.document.set_cursor(Cursor::new(index, caret_at), false);
+        self.after_edit(cx);
+    }
+
+    fn apply_active_wiki_item(&mut self, cx: &mut Context<Self>) {
+        let items = self.wiki_items();
+        let active = self.wiki_menu.as_ref().map(|menu| menu.active).unwrap_or(0);
+        if let Some(item) = items.get(active.min(items.len().saturating_sub(1))).cloned() {
+            self.apply_wiki_item(item, cx);
+        } else {
+            self.wiki_menu = None;
+            cx.notify();
+        }
+    }
+
+    /// Follow a `[[link]]` at a byte offset (⌘-click / plain click on a chip / ⌘↵).
+    fn follow_wiki_link_at(&mut self, block: usize, offset: usize, cx: &mut Context<Self>) -> bool {
+        let Some(block_data) = self.document.block(block) else {
+            return false;
+        };
+        if block_data.block_type == BlockType::Code {
+            return false;
+        }
+        let text = self.document.text_of(block);
+        let Some(target) = wiki::link_target_at(&text, offset) else {
+            return false;
+        };
+        let Some(callback) = self.host.on_open_wiki.clone() else {
+            return false;
+        };
+        callback(&target, cx);
+        true
+    }
+
+    /// ⌘↵ on a `[[link]]` under the caret follows it — the keyboard twin of ⌘-click.
+    fn follow_wiki_link_at_caret(&mut self, cx: &mut Context<Self>) -> bool {
+        let caret = self.caret();
+        self.follow_wiki_link_at(caret.block, caret.offset, cx)
+    }
+
+    // =========================================================================================
+    // The ⌘K link card
+    // =========================================================================================
+
+    /// ⌘K: open the link card for the link under the caret, or for the current text selection.
+    fn open_link_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (start, end) = self.document.selection().normalized();
+        let Some(link) = self.document.link_target() else {
+            // No link: wrap the selection, so an empty/cross-block selection has nothing to do.
+            if start == end || start.block != end.block {
+                return false;
+            }
+            let Some(block) = self.document.block(start.block) else {
+                return false;
+            };
+            if block.block_type == BlockType::Code {
+                return false;
+            }
+            let block_id = block.id.clone();
+            self.show_link_card(block_id, start.offset..end.offset, None, window, cx);
+            return true;
+        };
+        let Some(block) = self.document.block(start.block) else {
+            return false;
+        };
+        let block_id = block.id.clone();
+        self.show_link_card(block_id, link.range.clone(), Some(link.href), window, cx);
+        true
+    }
+
+    fn show_link_card(
+        &mut self,
+        block_id: String,
+        range: std::ops::Range<usize>,
+        href: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let style = self.text_input_style(13.0, 18.0);
+        let editor = cx.entity();
+        let submit_editor = editor.clone();
+        let escape_editor = editor.clone();
+        let input = cx.new(|cx| {
+            TextInput::new(style, cx)
+                .placeholder("Paste link")
+                .on_submit(move |window, cx| {
+                    let _ = submit_editor.update(cx, |editor, cx| editor.save_link_card(window, cx));
+                })
+                .on_escape(move |window, cx| {
+                    let _ = escape_editor.update(cx, |editor, cx| editor.cancel_link_card(window, cx));
+                })
+        });
+        let existing = href.is_some();
+        if let Some(href) = href {
+            let _ = input.update(cx, |input, cx| input.set_text(href, cx));
+        }
+        self.link_editor = Some(LinkEditorState {
+            block_id,
+            range,
+            existing,
+            input: input.clone(),
+        });
+        let _ = input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(cx);
+        });
+        cx.notify();
+    }
+
+    /// The link card's field value, normalised; `None` while the card is not open.
+    fn link_card_href(&self, cx: &App) -> Option<String> {
+        let state = self.link_editor.as_ref()?;
+        Some(link::normalize_href(state.input.read(cx).content()))
+    }
+
+    /// Enter in the link card: wrap the selection, or re-point the existing link.
+    fn save_link_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.link_editor.take() else {
+            return;
+        };
+        let value = state.input.read(cx).content().trim().to_string();
+        let href = link::href_from_field(&value);
+        let Some(index) = self.document.block_index(&state.block_id) else {
+            cx.notify();
+            return;
+        };
+        let changed = match state.existing {
+            true => self.document.set_link_range(index, state.range.clone(), href.as_deref()),
+            false => match &href {
+                Some(href) => self.document.apply_link(href),
+                // An empty field on a fresh selection leaves the text unlinked.
+                None => false,
+            },
+        };
+        self.document
+            .set_cursor(Cursor::new(index, state.range.end), false);
+        if changed {
+            self.after_edit(cx);
+        } else {
+            cx.notify();
+        }
+        self.focus_handle.focus(window);
+    }
+
+    fn cancel_link_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.link_editor = None;
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    /// "Remove link" in the card: strip the link markup, keep the text.
+    fn remove_link_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.link_editor.take() else {
+            return;
+        };
+        let Some(index) = self.document.block_index(&state.block_id) else {
+            cx.notify();
+            return;
+        };
+        let changed = self.document.set_link_range(index, state.range.clone(), None);
+        self.document
+            .set_cursor(Cursor::new(index, state.range.start), false);
+        if changed {
+            self.after_edit(cx);
+        } else {
+            cx.notify();
+        }
+        self.focus_handle.focus(window);
+    }
+
+    /// "Open" in the card: hand an external URL to the browser (attachments are a shell concern).
+    fn open_link_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(href) = self.link_card_href(cx) else {
+            return;
+        };
+        if link::is_external_url(&href) {
+            cx.open_url(&href);
+        }
+        self.cancel_link_card(window, cx);
+    }
+
+    // =========================================================================================
+    // Table cells
+    // =========================================================================================
+
+    fn table_edit_index(&self) -> Option<usize> {
+        let state = self.table_edit.as_ref()?;
+        state.block_index(&self.document)
+    }
+
+    /// The plain text of the focused cell.
+    fn table_cell_text(&self, index: usize, pos: CellPos) -> String {
+        self.document
+            .table_data(index)
+            .map(|data| crate::ui::inline::InlineDoc::parse(table::cell_html(data, pos)).text())
+            .unwrap_or_default()
+    }
+
+    /// Start (or move) cell editing at `pos`.
+    fn begin_table_edit(&mut self, index: usize, pos: CellPos, cursor: usize, cx: &mut Context<Self>) {
+        let Some(block) = self.document.block(index) else {
+            return;
+        };
+        let block_id = block.id.clone();
+        let shape = self
+            .document
+            .table_data(index)
+            .map(table::shape)
+            .unwrap_or(TableShape { rows: 1, columns: 1 });
+        let pos = CellPos {
+            row: pos.row.min(shape.rows.saturating_sub(1)),
+            column: pos.column.min(shape.columns.saturating_sub(1)),
+        };
+        let len = self.table_cell_text(index, pos).len();
+        self.table_edit = Some(TableEditState {
+            block_id,
+            pos,
+            cursor: cursor.min(len),
+        });
+        self.document.set_cursor(Cursor::new(index, 0), false);
+        self.block_selection = None;
+        self.wiki_menu = None;
+        self.slash = None;
+        self.block_menu = None;
+        cx.notify();
+    }
+
+    fn exit_table_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = self.table_edit.take() {
+            if let Some(index) = self.document.block_index(&state.block_id) {
+                self.document.set_cursor(Cursor::new(index, 0), false);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Move the cell caret to another cell, keeping the edit alive.
+    fn focus_table_cell(&mut self, index: usize, pos: CellPos, edge: TableFocusEdge, cx: &mut Context<Self>) {
+        let len = self.table_cell_text(index, pos).len();
+        let cursor = match edge {
+            TableFocusEdge::Start => 0,
+            TableFocusEdge::End => len,
+        };
+        self.begin_table_edit(index, pos, cursor, cx);
+    }
+
+    /// Route the keyboard while a table cell is being edited. Returns whether the key was used.
+    fn on_table_key(&mut self, key: &str, shift: bool, cmd: bool, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.table_edit.clone() else {
+            return false;
+        };
+        let Some(index) = self.table_edit_index() else {
+            self.table_edit = None;
+            return false;
+        };
+        let shape = match self.document.table_data(index) {
+            Some(data) => table::shape(data),
+            None => {
+                self.table_edit = None;
+                return false;
+            }
+        };
+        let text = self.table_cell_text(index, state.pos);
+        let caret = state.cursor.min(text.len());
+
+        let set_caret = |editor: &mut Self, cursor: usize, cx: &mut Context<Self>| {
+            let pos = editor.table_edit.as_ref().map(|state| state.pos);
+            let len = match (editor.table_edit_index(), pos) {
+                (Some(index), Some(pos)) => editor.table_cell_text(index, pos).len(),
+                _ => 0,
+            };
+            if let Some(state) = &mut editor.table_edit {
+                state.cursor = cursor.min(len);
+            }
+            cx.notify();
+        };
+
+        if cmd {
+            match key {
+                "enter" => {
+                    let target = if shift {
+                        self.document
+                            .insert_table_column_right(index, state.pos.column)
+                            .map(|column| CellPos {
+                                row: state.pos.row,
+                                column,
+                            })
+                    } else {
+                        self.document
+                            .insert_table_row_below(index, state.pos.row)
+                            .map(|pos| CellPos {
+                                row: pos.row,
+                                column: state.pos.column,
+                            })
+                    };
+                    if let Some(pos) = target {
+                        self.begin_table_edit(index, pos, 0, cx);
+                        self.after_edit(cx);
+                    }
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+
+        match key {
+            "escape" => {
+                self.exit_table_edit(cx);
+                true
+            }
+            "tab" | "backtab" => {
+                let forward = key == "tab" && !shift;
+                let target = if forward {
+                    shape.next(state.pos)
+                } else {
+                    shape.previous(state.pos)
+                };
+                match target {
+                    Some(pos) => self.focus_table_cell(index, pos, TableFocusEdge::Start, cx),
+                    None if forward => {
+                        if let Some(pos) = self.document.add_table_row(index) {
+                            self.begin_table_edit(index, pos, 0, cx);
+                            self.after_edit(cx);
+                        }
+                    }
+                    None => {
+                        self.exit_table_edit(cx);
+                        if let Some(previous) = self.document.previous_editable_block(index) {
+                            let len = self.document.text_of(previous).len();
+                            self.document.set_cursor(Cursor::new(previous, len), false);
+                        }
+                    }
+                }
+                true
+            }
+            "enter" => {
+                let target = shape.below(state.pos);
+                match target {
+                    Some(pos) => self.focus_table_cell(index, pos, TableFocusEdge::Start, cx),
+                    None => {
+                        if let Some(pos) = self.document.add_table_row(index) {
+                            self.begin_table_edit(index, pos, 0, cx);
+                            self.after_edit(cx);
+                        }
+                    }
+                }
+                true
+            }
+            "left" => {
+                let next = document::prev_grapheme_boundary(&text, caret);
+                set_caret(self, next, cx);
+                true
+            }
+            "right" => {
+                let next = document::next_grapheme_boundary(&text, caret);
+                set_caret(self, next, cx);
+                true
+            }
+            "home" => {
+                set_caret(self, 0, cx);
+                true
+            }
+            "end" => {
+                set_caret(self, text.len(), cx);
+                true
+            }
+            "up" | "down" => {
+                let target = if key == "up" {
+                    shape.above(state.pos)
+                } else {
+                    shape.below(state.pos)
+                };
+                match target {
+                    Some(pos) => self.focus_table_cell(index, pos, TableFocusEdge::End, cx),
+                    None => {
+                        set_caret(self, caret, cx);
+                    }
+                }
+                true
+            }
+            "space" => {
+                self.type_table_cell(" ", cx);
+                true
+            }
+            "backspace" => {
+                if caret == 0 {
+                    return true;
+                }
+                if let Some(next) = self.document.backspace_table_cell(index, state.pos, caret) {
+                    set_caret(self, next, cx);
+                    self.after_edit(cx);
+                }
+                true
+            }
+            "delete" => {
+                if let Some(next) = self.document.delete_forward_table_cell(index, state.pos, caret) {
+                    set_caret(self, next, cx);
+                    self.after_edit(cx);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Type a character into the focused cell.
+    fn type_table_cell(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(state) = self.table_edit.clone() else {
+            return;
+        };
+        let Some(index) = self.table_edit_index() else {
+            return;
+        };
+        if let Some(next) = self
+            .document
+            .insert_table_cell_text(index, state.pos, state.cursor, text)
+        {
+            if let Some(state) = &mut self.table_edit {
+                state.cursor = next;
+            }
+            self.after_edit(cx);
+        }
+    }
+
+    /// Run a structural table action (the hover toolbar) and keep the cell focus valid.
+    fn run_table_action(&mut self, index: usize, action: TableAction, cx: &mut Context<Self>) {
+        let pos = self.table_edit.as_ref().map(|state| state.pos);
+        let focused = self.table_edit_index() == Some(index);
+        match action {
+            TableAction::ToggleHeaderRow => {
+                self.document.toggle_table_header(index, true);
+                self.after_edit(cx);
+            }
+            TableAction::ToggleHeaderColumn => {
+                self.document.toggle_table_header(index, false);
+                self.after_edit(cx);
+            }
+            TableAction::AddRow => {
+                if let Some(pos) = self.document.add_table_row(index) {
+                    self.begin_table_edit(index, pos, 0, cx);
+                }
+                self.after_edit(cx);
+            }
+            TableAction::AddColumn => {
+                self.document.add_table_column(index);
+                self.after_edit(cx);
+            }
+            TableAction::DeleteRow => {
+                let Some(pos) = pos else { return };
+                if let Some(row) = self.document.delete_table_row(index, pos.row) {
+                    if focused {
+                        self.begin_table_edit(
+                            index,
+                            CellPos { row, column: pos.column },
+                            0,
+                            cx,
+                        );
+                    }
+                }
+                self.after_edit(cx);
+            }
+            TableAction::DeleteColumn => {
+                let Some(pos) = pos else { return };
+                if let Some(column) = self.document.delete_table_column(index, pos.column) {
+                    if focused {
+                        self.begin_table_edit(
+                            index,
+                            CellPos { row: pos.row, column },
+                            0,
+                            cx,
+                        );
+                    }
+                }
+                self.after_edit(cx);
+            }
+        }
+    }
+}
+
+/// Which end of a cell a move lands the caret at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableFocusEdge {
+    Start,
+    End,
+}
+
+/// One row of the table hover toolbar (`TableBlock.tsx`'s buttons plus the add strips).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableAction {
+    ToggleHeaderRow,
+    ToggleHeaderColumn,
+    AddRow,
+    AddColumn,
+    DeleteRow,
+    DeleteColumn,
 }
 
 impl Focusable for BlockEditor {
@@ -2656,6 +4067,7 @@ impl Render for BlockEditor {
         // The editor owns its scrolling surface (the pane hands it the height left under the title,
         // like the source editor): the document element's measured height becomes the scroll range,
         // and the pass-2 menus hang off the scroll handle's offset.
+        let drop_editor = cx.entity().downgrade();
         let mut root = div()
             .id("block-editor")
             .key_context("BlockEditor")
@@ -2673,6 +4085,16 @@ impl Render for BlockEditor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            // External file drops: `gpui` routes a platform drop as an internal drag whose value is
+            // the dropped paths; the images among them are stored in `Attachments/` and inserted.
+            .on_drop::<gpui::ExternalPaths>(move |paths, window, cx| {
+                let position = window.mouse_position();
+                let paths = paths.paths().to_vec();
+                let editor = drop_editor.clone();
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.drop_external_images(paths, position, cx)
+                });
+            })
             .on_action(cx.listener(Self::action_backspace))
             .on_action(cx.listener(Self::action_delete))
             .on_action(cx.listener(Self::action_enter))
@@ -2724,6 +4146,20 @@ impl BlockEditor {
         }
         if !escape {
             return false;
+        }
+        if self.wiki_menu.is_some() {
+            self.close_wiki_menu();
+            cx.notify();
+            return true;
+        }
+        if self.alt_edit.is_some() {
+            self.alt_edit = None;
+            cx.notify();
+            return true;
+        }
+        if self.table_edit.is_some() {
+            self.exit_table_edit(cx);
+            return true;
         }
         if self.slash.is_some() || self.block_menu.is_some() {
             self.close_menus();
@@ -2780,12 +4216,14 @@ impl DocumentElement {
         );
         let down = editor.clone();
         window.on_mouse_event(
-            move |event: &MouseDownEvent, phase: gpui::DispatchPhase, _window, cx| {
+            move |event: &MouseDownEvent, phase: gpui::DispatchPhase, window, cx| {
                 if phase != gpui::DispatchPhase::Capture {
                     return;
                 }
                 let position = event.position;
-                let _ = down.update(cx, |this, cx| this.on_window_mouse_down(position, cx));
+                let _ = down.update(cx, |this, cx| {
+                    this.on_window_mouse_down(position, window, cx)
+                });
             },
         );
     }
@@ -2831,14 +4269,10 @@ impl Element for DocumentElement {
                     _ => None,
                 })
                 .unwrap_or_else(|| px(700.0));
-            let focused = editor.read(cx).focus_handle.is_focused(window);
-            let layout = editor.update(cx, |editor, _| {
-                let focused_block = if focused {
-                    Some(editor.document.caret().block)
-                } else {
-                    None
-                };
-                editor.measure_document(width, focused_block, window)
+            let layout = editor.update(cx, |editor, cx| {
+                let focused = editor.focus_handle.is_focused(window);
+                let caret = focused.then(|| editor.document.caret());
+                editor.measure_document(width, caret, window, cx)
             });
             *measure_slot.borrow_mut() = Some(layout.clone());
             size(width, layout.height)
@@ -2879,7 +4313,7 @@ impl Element for DocumentElement {
             return;
         };
         // The IME's window: tell the platform this whole surface is the text input.
-        let (focus_handle, options, caret, selected, dragging, handle_block, hovered, needs_pointer_tracking) = {
+        let (focus_handle, options, caret, selected, dragging, handle_block, hovered, needs_pointer_tracking, image_store, hovered_image, hovered_table, focused_cell) = {
             let editor = self.editor.read(cx);
             let focused = editor.focus_handle.is_focused(window);
             let selected = editor.block_selection_indices();
@@ -2910,8 +4344,24 @@ impl Element for DocumentElement {
                 .then_some(editor.document.caret());
             let needs_pointer_tracking = editor.slash.is_some()
                 || editor.block_menu.is_some()
+                || editor.wiki_menu.is_some()
                 || editor.drag.is_some()
                 || editor.handle_press.is_some();
+            let image_store = editor.host.store.clone();
+            let hovered_image = editor
+                .hover_image
+                .as_ref()
+                .and_then(|id| editor.document.block_index(id));
+            let hovered_table = editor
+                .hover_table
+                .as_ref()
+                .and_then(|id| editor.document.block_index(id));
+            let focused_cell = editor.table_edit.as_ref().and_then(|state| {
+                editor
+                    .document
+                    .block_index(&state.block_id)
+                    .map(|index| (index, state.pos, state.cursor))
+            });
             (
                 editor.focus_handle.clone(),
                 editor.options.clone(),
@@ -2921,6 +4371,10 @@ impl Element for DocumentElement {
                 handle_block,
                 hovered,
                 needs_pointer_tracking,
+                image_store,
+                hovered_image,
+                hovered_table,
+                focused_cell,
             )
         };
         window.handle_input(
@@ -2943,6 +4397,10 @@ impl Element for DocumentElement {
                 .drag
                 .as_ref()
                 .and_then(|drag| drag.target),
+            image_store,
+            hovered_image,
+            hovered_table,
+            focused_cell,
         };
         paint_document(&layout, &options, &chrome, bounds.origin, window, cx);
     }

@@ -77,7 +77,7 @@ pub fn render(
     let list = uniform_list(
         "note-list-rows",
         notes.len(),
-        move |range, window, cx| {
+        move |range, window, _cx| {
             let mut rows = Vec::new();
             for index in range {
                 let Some(note) = notes.get(index) else {

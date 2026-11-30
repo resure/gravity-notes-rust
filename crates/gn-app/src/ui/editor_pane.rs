@@ -10,7 +10,6 @@ use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px};
 
 use crate::app::{ConflictKind, EditorMode, GravityNotes};
 use crate::theme::{self as tokens, Theme};
-use crate::ui::glyph::glyph;
 use crate::ui::panels;
 use crate::ui::toolbar;
 use crate::widgets::button::{ButtonSize, ButtonVariant, button, button_label};
@@ -329,32 +328,5 @@ fn conflict_banner(
                 .justify_end()
                 .gap(px(6.0))
                 .children(buttons),
-        )
-}
-
-fn backlinks_footer(theme: &Theme) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(6.0))
-        .mx(px(EDITOR_GUTTER))
-        .my(px(10.0))
-        .py(px(10.0))
-        .border_t_1()
-        .border_color(theme.line)
-        .cursor_pointer()
-        .hover({
-            let hover = theme.bg_hover;
-            move |this| this.bg(hover)
-        })
-        .child(glyph("chevron-right", 12.0, theme.text_3))
-        .child(
-            div()
-                .text_size(px(tokens::FS_MENU))
-                .line_height(px(tokens::LH_MENU))
-                .font_weight(gpui::FontWeight(560.0))
-                .text_color(theme.text_2)
-                .child("0 linked references"),
         )
 }

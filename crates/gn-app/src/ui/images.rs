@@ -30,6 +30,8 @@
 //! * The cache is bounded by bytes like the original's LRU budget, but evicting an entry also drops
 //!   gpui's decoded texture (`Image::remove_asset`) since gpui has no content-addressable eviction.
 
+#![allow(dead_code)] // public API consumed by the editor surfaces as they land.
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1365,6 +1367,68 @@ pub fn render_image(
     }
     element = element.on_click(handler);
     element.into_any_element()
+}
+
+/// A fixed-size, cover-cropped attachment thumbnail for list surfaces (the attachment manager).
+///
+/// The original renders 32×32 `object-fit: cover` squares; gpui's `Img` supports the same
+/// `ObjectFit::Cover`, so the thumbnail is the real image rather than a glyph. Clicking opens the
+/// lightbox with the decoded image.
+pub fn render_thumbnail(
+    theme: &Theme,
+    store: &Store,
+    reference: &str,
+    alt: &str,
+    side: f32,
+    cx: &mut App,
+) -> AnyElement {
+    ensure_loaded(cx, store, reference);
+    let state = cache(cx)
+        .and_then(|cache| cache.stores.get(&store_id(store)))
+        .and_then(|store_cache| store_cache.entries.get(reference))
+        .map(|entry| match &entry.state {
+            EntryState::Ready(loaded) => PlaceholderKind::Ready(
+                loaded.image.clone(),
+                loaded.size,
+            ),
+            EntryState::Failed(message) => PlaceholderKind::Failed(message.clone()),
+            EntryState::Loading => PlaceholderKind::Loading,
+        })
+        .unwrap_or(PlaceholderKind::Loading);
+
+    match state {
+        PlaceholderKind::Ready(image, decode_size) => {
+            let zoom =
+                default_zoom_handler(
+                    image.clone(),
+                    decode_size,
+                    reference.to_string(),
+                    alt.to_string(),
+                );
+            gpui::img(image)
+                .id(gpui::ElementId::Name(
+                    format!("attachment-thumb-{reference}").into(),
+                ))
+                .w(px(side))
+                .h(px(side))
+                .rounded(px(tokens::R_XS))
+                .object_fit(gpui::ObjectFit::Cover)
+                .cursor_pointer()
+                .on_click(zoom)
+                .into_any_element()
+        }
+        PlaceholderKind::Loading | PlaceholderKind::Failed(_) => div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(side))
+            .h(px(side))
+            .rounded(px(tokens::R_XS))
+            .bg(theme.bg_selected)
+            .child(glyph("image", 14.0, theme.text_3))
+            .into_any_element(),
+    }
 }
 
 enum PlaceholderKind {
