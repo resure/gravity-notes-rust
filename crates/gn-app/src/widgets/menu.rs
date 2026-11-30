@@ -133,7 +133,7 @@ pub fn row(theme: &Theme, id: impl Into<ElementId>, data: &MenuItemData) -> Stat
         .items_center()
         .gap(px(8.0))
         .min_h(px(MENU_ITEM_HEIGHT))
-        .px(px(8.0))
+        .px(px(12.0))
         .rounded(px(tokens::R_SM))
         .text_size(px(tokens::FS_MENU))
         .line_height(px(28.0))
