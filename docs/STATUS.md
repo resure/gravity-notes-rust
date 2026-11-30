@@ -62,8 +62,18 @@
   Markdown-as-you-type. Verified end-to-end: a synthetic insert (`GN_DEBUG=…,blockinsert:…`) flows
   through the editor → `blocks_to_markdown` → autosave → the `.md` file on disk.
 - **Menus** (`ui::menu_render` + `ui::menus`) and **dialogs** (`ui::dialogs`: Settings, Shortcuts,
-  About, Trash, Attachments, Move-to, Icon picker, Workspace switcher) are implemented and rendering;
-  final styling parity against the web-reference captures is in progress by the agents.
+  About, Trash, Attachments, Move-to, Icon picker, Workspace switcher) are implemented and
+  pixel-compared against the web-reference captures (orb rows within 1–2 device px; note-menu
+  content x exactly matching).
+- **External edits**: one debounced folder watcher per workspace; events are coalesced on the UI
+  thread, our own writes are filtered by the open note's baseline mtime, and a clean open note
+  reloads from disk while a dirty buffer keeps its edits (the save then reports the conflict).
+  Verified by appending to a note from the shell while the app was running: the row's time and
+  order refreshed live.
+- **Preview parity pass**: inline-code pills now render as atomic padded chips in a per-word flex
+  row (baseline-aligned; CSS padding/radius; token colours verified pixel-wise: paper 254,253,250;
+  fence 250,248,244; chip 241,240,236 on both web and native), YFM ordered markers are
+  hierarchical, and the reader mono face resolves to Menlo like the web preview.
 - **Verification tooling**: `scripts/capture-app.sh` / `scripts/debug-shot.sh` capture the live
   native window by CGWindow id (works while occluded); `GN_DEBUG=cmd,cmd,...` drives the app from
   the CLI (theme, mode, dialog:*, menu:*, search:*, new, save, append, note:N, sort:*, sidebar,
