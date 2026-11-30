@@ -2501,6 +2501,89 @@ impl GravityNotes {
             });
             self.block_editor_style = Some(style_key);
         }
+
+        // Refresh the editor's host (attachments store, note list for wiki links, follow action)
+        // every frame; `set_host` no-ops when nothing changed.
+        let host = self.block_editor_host(cx);
+        if let Some(editor) = self.block_editor.clone() {
+            let _ = editor.update(cx, |editor, cx| editor.set_host(host, cx));
+        }
+    }
+
+    /// The workspace data the block editor needs (attachments store, note list for wiki links, and
+    /// the one host callback that follows a `[[link]]`).
+    fn block_editor_host(&self, cx: &mut Context<Self>) -> crate::ui::block_editor::BlockEditorHost {
+        use crate::ui::block_editor::BlockEditorHost;
+        let open_app = cx.entity().downgrade();
+        BlockEditorHost {
+            store: self.active.as_ref().map(|active| active.store.clone()),
+            notes: self
+                .active
+                .as_ref()
+                .map(|active| active.notes.clone())
+                .unwrap_or_default(),
+            note_id: self
+                .session
+                .as_ref()
+                .map(|session| session.meta.id.clone())
+                .unwrap_or_default(),
+            on_open_wiki: Some(std::rc::Rc::new(move |target: &str, cx: &mut gpui::App| {
+                let target = target.to_string();
+                let _ = open_app.update(cx, |this, cx| this.open_wiki_link(target, cx));
+            })),
+        }
+    }
+
+    /// Follow a `[[wiki link]]`: open the matching note, or create it (in the open note's folder,
+    /// or the vault-root path for a `/Folder/Note` spelling) and open the new note. Mirrors the
+    /// original's handler minus the "exact root path already exists as a folder" toast.
+    fn open_wiki_link(&mut self, target: String, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let from_id = self
+            .session
+            .as_ref()
+            .map(|session| session.meta.id.clone())
+            .unwrap_or_default();
+        if let Some(id) = gn_core::wiki_links::resolve_wiki_link(&target, &from_id, &active.notes) {
+            self.open_note(id, cx);
+            return;
+        }
+        let reference = gn_core::wiki_links::normalize_target(&target);
+        if reference.is_empty() {
+            return;
+        }
+        let leaf = gn_core::note_text::basename(&reference);
+        let title = gn_core::note_text::sanitize_title(&gn_core::note_text::title_from_file_name(
+            leaf,
+        ));
+        let parent = if let Some(root_path) = reference.strip_prefix('/') {
+            gn_core::note_text::sanitize_dir(gn_core::note_text::dirname(root_path))
+        } else {
+            gn_core::note_text::dirname(&from_id).to_string()
+        };
+        let store = std::sync::Arc::clone(&active.store);
+        let this = cx.entity().downgrade();
+        let task = cx.background_executor().spawn(async move {
+            store.create(
+                &title,
+                &parent,
+                gn_core::note_text::MD_EXT,
+                &gn_core::types::NoteCreateOptions::default(),
+            )
+        });
+        cx.spawn(async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(meta) => {
+                    this.load_snapshot_with_window(cx);
+                    this.open_note(meta.id, cx);
+                }
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        })
+        .detach();
     }
 }
 
