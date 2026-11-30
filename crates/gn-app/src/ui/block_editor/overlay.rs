@@ -782,10 +782,10 @@ impl BlockEditor {
             .flex()
             .gap(px(4.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for (key, icon_name, title) in [
-            ("img-expand", Icon::ExpandIcon, "View full size"),
-            ("img-alt", Icon::PencilIcon, "Edit alt text"),
-            ("img-replace", Icon::Refresh, "Replace image"),
+        for (key, icon_name) in [
+            ("img-expand", Icon::ExpandIcon),
+            ("img-alt", Icon::PencilIcon),
+            ("img-replace", Icon::Refresh),
         ] {
             let button = div()
                 .id(key)
@@ -820,8 +820,6 @@ impl BlockEditor {
                     }
                 })),
             };
-            let button = button.on_hover(|_, _, _| {});
-            let _ = title;
             row = row.child(button);
         }
         Some(row.into_any_element())

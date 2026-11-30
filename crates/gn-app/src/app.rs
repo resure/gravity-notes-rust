@@ -340,6 +340,7 @@ impl GravityNotes {
             _note_task: None,
             _save_task: None,
         };
+
         this._appearance_subscription = Some(cx.observe_window_appearance(
             window,
             |this, window, cx| {
@@ -1206,6 +1207,7 @@ impl GravityNotes {
 
 impl Render for GravityNotes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+
         self.ensure_title_blur(window, cx);
         self.ensure_source_editor(window, cx);
         self.ensure_block_editor(window, cx);

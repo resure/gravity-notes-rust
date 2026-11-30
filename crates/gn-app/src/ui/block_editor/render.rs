@@ -533,13 +533,24 @@ fn paint_image(
                     crate::ui::images::loaded_render_image(cx, store, &data.src)
                 {
                     if let Some(size) = size {
-                        let (bounds, radii) = crate::ui::images::fit_bounds(
-                            box_bounds,
-                            size,
+                        // Aspect-fit inside the reserved box (the box follows the intrinsic ratio,
+                        // but the first frame after a decode may still hold the placeholder size).
+                        let (width, height) = size.fit_within(
                             f32::from(box_bounds.size.width),
+                            Some(f32::from(box_bounds.size.height)),
+                        );
+                        let bounds = Bounds::new(
+                            box_bounds.origin,
+                            gpui::size(px(width), px(height)),
                         );
                         window
-                            .paint_image(translate_bounds(origin, bounds), radii, pixels, 0, false)
+                            .paint_image(
+                                translate_bounds(origin, bounds),
+                                gpui::Corners::all(px(crate::ui::images::IMAGE_RADIUS)),
+                                pixels,
+                                0,
+                                false,
+                            )
                             .ok();
                         painted = true;
                     }

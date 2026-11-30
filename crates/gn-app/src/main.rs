@@ -108,8 +108,11 @@ fn main() {
         })
         .detach();
 
-        open_app_window(cx, crate::app::LaunchRequest::default(), true);
+        eprintln!("gn-main: opening window");
+        let _handle = open_app_window(cx, crate::app::LaunchRequest::default(), true);
+        eprintln!("gn-main: window open, activating");
         cx.activate(true);
+        eprintln!("gn-main: activated, returning");
     });
 }
 
@@ -156,6 +159,7 @@ pub fn open_app_window(
         .open_window(options, move |window, cx| {
             window.set_window_title("Gravity Notes");
             window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+            window.activate_window();
             let view = cx.new(|cx| GravityNotes::new_with(window, cx, launch));
             {
                 let view = view.downgrade();

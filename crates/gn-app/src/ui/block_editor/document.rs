@@ -2903,6 +2903,7 @@ fn mark_all_set(doc: &InlineDoc, range: Range<usize>, mark: Mark) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::block_editor::table;
     use gn_core::block_model::BlockColor;
 
     fn text(html: &str) -> Block {
@@ -2919,6 +2920,168 @@ mod tests {
 
     fn doc_from(blocks: Vec<Block>) -> EditorDocument {
         EditorDocument::new(blocks)
+    }
+
+    // ----- pass 3: links, tables, images ------------------------------------------------
+
+    fn table_block() -> Block {
+        let mut block = new_block(BlockType::Table, "");
+        block.id = "table1".to_string();
+        block.table = Some(gn_core::block_model::TableData {
+            cells: vec![
+                vec!["a".to_string(), "b".to_string()],
+                vec!["c".to_string(), "d".to_string()],
+            ],
+            header_row: Some(false),
+            header_column: Some(false),
+            align: None,
+            widths: None,
+            pad: None,
+        });
+        block
+    }
+
+    fn cell(block: &Block, row: usize, column: usize) -> String {
+        block
+            .table
+            .as_ref()
+            .and_then(|table| table.cells.get(row))
+            .and_then(|cells| cells.get(column))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn link_card_wraps_the_selection_and_removes_it_again() {
+        let mut doc = doc_from(vec![text("hello world")]);
+        doc.set_selection(Selection {
+            anchor: Cursor::new(0, 0),
+            focus: Cursor::new(0, 5),
+        });
+        assert!(doc.apply_link("https://example.com"));
+        assert_eq!(doc.blocks()[0].html, "<a href=\"https://example.com\">hello</a> world");
+        let link = doc.link_target().expect("link under the caret");
+        assert_eq!(link.href, "https://example.com");
+        assert_eq!(link.range, 0..5);
+        // Re-point it.
+        assert!(doc.set_link_range(0, link.range, Some("https://other.example")));
+        assert!(doc.blocks()[0].html.contains("https://other.example"));
+        // Remove it; the text stays.
+        assert!(doc.set_link_range(0, 0..5, None));
+        assert_eq!(doc.text_of(0), "hello world");
+        assert!(!doc.blocks()[0].html.contains("<a "));
+    }
+
+    #[test]
+    fn links_are_refused_for_empty_or_cross_block_selections() {
+        let mut doc = doc_from(vec![text("one"), text("two")]);
+        doc.set_cursor(Cursor::new(0, 1), false);
+        assert!(!doc.apply_link("https://example.com"));
+        doc.set_selection(Selection {
+            anchor: Cursor::new(0, 1),
+            focus: Cursor::new(1, 1),
+        });
+        assert!(!doc.apply_link("https://example.com"));
+        assert!(!doc.blocks().iter().any(|block| block.html.contains("<a ")));
+    }
+
+    #[test]
+    fn table_cell_typing_round_trips_through_table_data() {
+        let mut doc = doc_from(vec![table_block()]);
+        let at = table::CellPos { row: 0, column: 1 };
+        assert_eq!(doc.insert_table_cell_text(0, at, 1, "x"), Some(2));
+        assert_eq!(cell(&doc.blocks()[0], 0, 1), "bx");
+        // Inserting at the end of the cell appends.
+        assert_eq!(doc.insert_table_cell_text(0, at, 2, "!"), Some(3));
+        assert_eq!(cell(&doc.blocks()[0], 0, 1), "bx!");
+        assert_eq!(doc.backspace_table_cell(0, at, 3), Some(2));
+        assert_eq!(cell(&doc.blocks()[0], 0, 1), "bx");
+        assert_eq!(doc.delete_forward_table_cell(0, at, 0), Some(0));
+        assert_eq!(cell(&doc.blocks()[0], 0, 1), "x");
+        // Backspace at the start is a no-op.
+        assert_eq!(doc.backspace_table_cell(0, at, 0), Some(0));
+        assert_eq!(cell(&doc.blocks()[0], 0, 1), "x");
+    }
+
+    #[test]
+    fn table_structural_actions_edit_the_grid_and_undo() {
+        let mut doc = doc_from(vec![table_block()]);
+        let restored = doc.add_table_row(0).expect("focus the new row");
+        assert_eq!(restored, table::CellPos { row: 2, column: 0 });
+        assert_eq!(doc.blocks()[0].table.as_ref().unwrap().cells.len(), 3);
+        let inserted = doc
+            .insert_table_row_below(0, 0)
+            .expect("focus the inserted row");
+        assert_eq!(inserted, table::CellPos { row: 1, column: 0 });
+        assert_eq!(doc.blocks()[0].table.as_ref().unwrap().cells.len(), 4);
+        assert_eq!(doc.add_table_column(0), Some(2));
+        assert_eq!(cell(&doc.blocks()[0], 0, 2), "");
+        let column = doc.insert_table_column_right(0, 0).expect("focus the new column");
+        assert_eq!(column, 1);
+        assert_eq!(doc.blocks()[0].table.as_ref().unwrap().cells[0].len(), 4);
+        assert!(doc.toggle_table_header(0, true));
+        assert_eq!(doc.blocks()[0].table.as_ref().unwrap().header_row, Some(true));
+        // Undo unwinds the whole stack one structural step at a time.
+        doc.undo();
+        doc.undo();
+        assert_eq!(doc.blocks()[0].table.as_ref().unwrap().cells[0].len(), 3);
+    }
+
+    #[test]
+    fn deleting_the_last_row_or_column_is_refused() {
+        let mut block = table_block();
+        block.table.as_mut().unwrap().cells = vec![vec!["only".to_string()]];
+        let mut doc = doc_from(vec![block]);
+        assert_eq!(doc.delete_table_row(0, 0), None);
+        assert_eq!(doc.delete_table_column(0, 0), None);
+    }
+
+    #[test]
+    fn images_can_be_replaced_and_alt_edited() {
+        let mut block = new_block(BlockType::Image, "");
+        block.id = "img1".to_string();
+        block.image = Some(gn_core::block_model::ImageData {
+            src: "Attachments/old.png".into(),
+            alt: Some("old".into()),
+            width: None,
+            height: None,
+        });
+        let mut doc = doc_from(vec![block]);
+        let next = gn_core::block_model::ImageData {
+            src: "Attachments/new.png".into(),
+            alt: Some("A caption".into()),
+            width: Some(320.0),
+            height: None,
+        };
+        assert!(doc.set_image(0, next.clone()));
+        assert_eq!(doc.blocks()[0].image.as_ref().unwrap().src, next.src);
+        doc.undo();
+        assert_eq!(
+            doc.blocks()[0].image.as_ref().unwrap().src,
+            "Attachments/old.png"
+        );
+        // A non-image block refuses image data.
+        let mut text_doc = doc_from(vec![text("hi")]);
+        assert!(!text_doc.set_image(0, next));
+    }
+
+    #[test]
+    fn inserting_blocks_after_an_anchor_keeps_its_depth() {
+        let mut nested = text("nested");
+        nested.depth = Some(1);
+        let mut doc = doc_from(vec![text("top"), nested]);
+        let anchor = doc.blocks()[1].id.clone();
+        let ids = doc.insert_blocks_after(
+            Some(&anchor),
+            vec![gn_core::block_model::new_block(BlockType::Image, "")],
+        );
+        assert_eq!(doc.block_count(), 3);
+        assert_eq!(doc.blocks()[2].depth, Some(1));
+        assert!(doc.delete_block_id(&ids[0]));
+        assert_eq!(doc.block_count(), 2);
+        // Appending with no anchor lands at the end.
+        doc.insert_blocks_after(None, vec![text("last")]);
+        assert_eq!(doc.block_count(), 3);
     }
 
     fn plain(doc: &mut EditorDocument, index: usize) -> String {

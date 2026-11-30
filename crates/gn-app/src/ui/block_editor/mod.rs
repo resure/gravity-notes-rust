@@ -2048,6 +2048,11 @@ impl BlockEditor {
         }
 
         if cmd {
+            // ⌘Enter / ⌘⇧Enter insert a table row/column relative to the focused cell.
+            if self.table_edit.is_some() && self.on_table_key(&key, shift, cmd, cx) {
+                cx.stop_propagation();
+                return;
+            }
             // A block selection keeps the keyboard: the chords act on whole blocks (the original's
             // document-level listener), not on a caret there is none of.
             if self.block_selection.is_some()
@@ -2828,8 +2833,7 @@ impl BlockEditor {
             }
         }
         if self.alt_edit.is_some() && outside(self.alt_rect_local) {
-            self.alt_edit = None;
-            cx.notify();
+            self.commit_alt_edit(window, cx);
         }
         if self.link_editor.is_some() && outside(self.link_rect_local) {
             self.link_editor = None;
@@ -3012,7 +3016,8 @@ impl BlockEditor {
                     let _ = blur_editor.update(cx, |editor, cx| editor.commit_alt_edit(window, cx));
                 })
         });
-        let seeded = image.alt.clone().unwrap_or_default();
+        // The original seeds the field with the caption only (a file-name alt is not a caption).
+        let seeded = image::caption_for(&image).unwrap_or_default();
         let _ = input.update(cx, |input, cx| input.set_text(seeded, cx));
         self.alt_edit = Some(AltEditState {
             block_id: block.id,
@@ -3839,7 +3844,12 @@ impl BlockEditor {
 
     /// Run a structural table action (the hover toolbar) and keep the cell focus valid.
     fn run_table_action(&mut self, index: usize, action: TableAction, cx: &mut Context<Self>) {
-        let pos = self.table_edit.as_ref().map(|state| state.pos);
+        let pos = Some(
+            self.table_edit
+                .as_ref()
+                .map(|state| state.pos)
+                .unwrap_or(CellPos { row: 0, column: 0 }),
+        );
         let focused = self.table_edit_index() == Some(index);
         match action {
             TableAction::ToggleHeaderRow => {
@@ -4340,7 +4350,9 @@ impl Element for DocumentElement {
                 .as_ref()
                 .and_then(|id| editor.document.block_index(id));
             let handle_block = editor.handle_block();
-            let caret = (focused && editor.block_selection.is_none())
+            // A focused table cell paints its own caret; the block-level one would sit at the
+            // table's corner.
+            let caret = (focused && editor.block_selection.is_none() && editor.table_edit.is_none())
                 .then_some(editor.document.caret());
             let needs_pointer_tracking = editor.slash.is_some()
                 || editor.block_menu.is_some()

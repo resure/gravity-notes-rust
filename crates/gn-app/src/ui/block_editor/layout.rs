@@ -1871,3 +1871,114 @@ fn layout_table(
         height,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::images::ImageSize;
+
+    fn options() -> BlockEditorOptions {
+        BlockEditorOptions::default()
+    }
+
+    fn plain_style(selection: Option<(usize, usize)>) -> RunStyle {
+        RunStyle {
+            base_color: options().text_1,
+            weight: FontWeight::NORMAL,
+            mono: false,
+            italic: false,
+            strike: false,
+            dim: false,
+            selection,
+            marked: None,
+        }
+    }
+
+    fn decorated(text: &str, expanded: &[bool], broken: &[bool]) -> Decorated {
+        let doc = InlineDoc::parse(text);
+        let spans = decorate::wiki_spans(&doc.text());
+        let decorated = decorate::decorate(&doc, &spans, expanded, |span| {
+            let index = spans.iter().position(|candidate| candidate == span).unwrap_or(0);
+            broken.get(index).copied().unwrap_or(false)
+        });
+        decorated
+    }
+
+    #[test]
+    fn decorated_runs_cover_exactly_the_display_text() {
+        let decorated = decorated("a [[Note]] b", &[false], &[false]);
+        let (text, runs) = decorated_runs(&decorated, &options(), &plain_style(None));
+        assert_eq!(text.as_ref(), "a Note b");
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+    }
+
+    #[test]
+    fn chip_runs_use_link_ink_and_a_wash() {
+        let decorated = decorated("a [[Note]] b", &[false], &[false]);
+        let options = options();
+        let (text, runs) = decorated_runs(&decorated, &options, &plain_style(None));
+        let chip_start = text.find("Note").expect("chip text");
+        let mut cursor = 0usize;
+        let mut chip_run = None;
+        for run in &runs {
+            if chip_start >= cursor && chip_start < cursor + run.len {
+                chip_run = Some(run.clone());
+            }
+            cursor += run.len;
+        }
+        let chip_run = chip_run.expect("a run covers the chip");
+        assert_eq!(chip_run.color, options.link);
+        assert_eq!(chip_run.background_color, Some(options.chip_wash()));
+        assert!(chip_run.underline.is_none());
+    }
+
+    #[test]
+    fn broken_chips_are_muted_and_underlined() {
+        let decorated = decorated("[[Missing]]", &[false], &[true]);
+        let options = options();
+        let (_, runs) = decorated_runs(&decorated, &options, &plain_style(None));
+        let chip = runs.first().expect("one run");
+        assert_eq!(chip.color, options.text_3);
+        assert!(chip.underline.is_some());
+        assert!(chip.background_color.is_none());
+    }
+
+    #[test]
+    fn the_selection_paints_over_a_chip() {
+        let decorated = decorated("a [[Note]] b", &[false], &[false]);
+        // Source 2..9 covers `[[Note`; the decorated equivalent is 2..7.
+        let options = options();
+        let (_, runs) = decorated_runs(&decorated, &options, &plain_style(Some((2, 10))));
+        let selected: Vec<&TextRun> = runs
+            .iter()
+            .filter(|run| run.background_color == Some(options.accent_selection))
+            .collect();
+        assert!(!selected.is_empty(), "the chip text is selected");
+    }
+
+    #[test]
+    fn image_boxes_follow_the_intrinsic_ratio_and_recorded_width() {
+        let natural = ImageSize::new(480, 300);
+        let image = gn_core::block_model::ImageData {
+            src: "Attachments/x.png".into(),
+            alt: None,
+            width: None,
+            height: None,
+        };
+        let (width, height) = image_box(&image, natural, px(700.0));
+        assert_eq!((f32::from(width), f32::from(height)), (480.0, 300.0));
+        // A narrow column scales both sides.
+        let (width, height) = image_box(&image, natural, px(240.0));
+        assert_eq!((f32::from(width), f32::from(height)), (240.0, 150.0));
+        // A recorded `=WxH` width wins, the height follows the aspect ratio.
+        let recorded = gn_core::block_model::ImageData {
+            width: Some(320.0),
+            ..image.clone()
+        };
+        let (width, height) = image_box(&recorded, natural, px(700.0));
+        assert_eq!((f32::from(width), f32::from(height)), (320.0, 200.0));
+        // Before the decode lands the placeholder size is the fallback.
+        let (width, height) = image_box(&image, None, px(700.0));
+        assert_eq!((f32::from(width), f32::from(height)), (360.0, 180.0));
+    }
+}
