@@ -13,6 +13,7 @@ pub const MENU_MAX_HEIGHT: f32 = 560.0;
 
 /// One row of a popup menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // the full menu-entry vocabulary; rows and separators are built by ui::menus.
 pub enum MenuEntry {
     Item(MenuItemData),
     Separator,
@@ -69,14 +70,17 @@ impl MenuItemData {
     }
 }
 
+#[allow(dead_code)]
 pub fn item(label: impl Into<String>) -> MenuEntry {
     MenuEntry::Item(MenuItemData::new(label))
 }
 
+#[allow(dead_code)]
 pub fn separator() -> MenuEntry {
     MenuEntry::Separator
 }
 
+#[allow(dead_code)]
 pub fn label(text: impl Into<String>) -> MenuEntry {
     MenuEntry::Label(text.into())
 }

@@ -562,11 +562,12 @@ pub fn resolve_style(run: &Run, theme: &crate::theme::Theme) -> RunStyle {
 
 /// Turn an inline doc into gpui text runs for `shape_line`/`shape_text`, at the given family/size.
 /// Returns the plain text and the runs (each run's `len` in bytes).
+#[allow(dead_code)] // kept for callers that still use the plain-run helper.
 pub fn text_runs(
     doc: &InlineDoc,
     theme: &crate::theme::Theme,
     family: &SharedString,
-    font_size: f32,
+    _font_size: f32,
     base_color: Hsla,
 ) -> (SharedString, Vec<TextRun>) {
     let text = doc.text();

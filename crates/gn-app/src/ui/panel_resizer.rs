@@ -9,12 +9,11 @@
 //! gesture-time cap that keeps at least `EDITOR_MIN_WIDTH` for the editor.
 
 use gpui::{
-    AnyElement, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    AnyElement, Context, IntoElement, MouseButton, MouseDownEvent,
     div, prelude::*, px,
 };
 
 use crate::app::GravityNotes;
-use crate::theme::{self as tokens, Theme};
 
 pub const PANEL_MIN_WIDTH: f32 = 160.0;
 pub const PANEL_MAX_WIDTH: f32 = 480.0;
@@ -28,6 +27,7 @@ pub enum PanelSide {
 }
 
 impl PanelSide {
+    #[allow(dead_code)] // used by the debug/scratch paths only.
     fn default_width(self) -> f32 {
         match self {
             PanelSide::Rail => crate::ui::folder_rail::RAIL_DEFAULT_WIDTH,

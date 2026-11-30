@@ -7,7 +7,7 @@
 
 use crate::types::{
     AttachmentData, AttachmentMeta, Note, NoteCreateOptions, NoteMeta, NotesMetadata, OtherFile,
-    StoreSnapshot, Timestamp, TrashedNote,
+    StoreSnapshot, Timestamp,
 };
 
 pub mod fs_store;

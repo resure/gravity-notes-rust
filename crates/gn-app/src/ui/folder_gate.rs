@@ -4,7 +4,7 @@
 //! would imply there is something behind it. Sizes: panel max-width 420, glyph 26, title PT Serif
 //! 20/27, body 13/19, action stack with 8px gaps, recents as 32px rows.
 
-use gpui::{Context, Hsla, IntoElement, SharedString, Window, div, prelude::*, px, relative};
+use gpui::{Context, Hsla, IntoElement, SharedString, div, prelude::*, px, relative};
 
 use crate::app::{GateState, GravityNotes};
 use crate::theme::{self as tokens, Theme};
@@ -168,7 +168,7 @@ fn recents(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl IntoEle
                 .font_weight(gpui::FontWeight(500.0))
                 .text_color(theme.text_1)
                 .hover(move |this| this.bg(row_theme.bg_hover))
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, _, _window, cx| {
                     this.open_workspace_by_id(&id, cx);
                 }))
                 .child(glyph("folder", 15.0, theme.text_4))

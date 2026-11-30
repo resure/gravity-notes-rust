@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use gpui::{Context, Hsla, IntoElement, ListAlignment, div, prelude::*, px, uniform_list};
+use gpui::{Context, Hsla, IntoElement, ListAlignment, div, prelude::*, px};
 
 use crate::app::GravityNotes;
 use crate::theme::{self as tokens, Theme};

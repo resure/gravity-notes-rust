@@ -10,7 +10,6 @@ description = "Domain logic for Gravity Notes: markdown block model, folder stor
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
-unicode-segmentation.workspace = true
 thiserror.workspace = true
 zip.workspace = true
 notify.workspace = true

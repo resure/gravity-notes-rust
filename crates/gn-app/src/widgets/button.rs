@@ -9,6 +9,7 @@ use gpui::{Div, ElementId, FontWeight, Hsla, Stateful, div, prelude::*, px};
 use crate::theme::{self as tokens, Theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // full widget API, only some variants are used so far.
 pub enum ButtonVariant {
     Flat,
     Raised,
@@ -19,6 +20,7 @@ pub enum ButtonVariant {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // full widget API, only some sizes are used so far.
 pub enum ButtonSize {
     Xs,
     S,
@@ -216,6 +218,7 @@ pub fn button_label(label: impl Into<gpui::SharedString>, size: ButtonSize) -> D
 }
 
 /// A square icon-only button (24/26/30 target with the glyph centred).
+#[allow(dead_code)]
 pub fn icon_button(
     theme: &Theme,
     id: impl Into<ElementId>,

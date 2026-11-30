@@ -118,12 +118,6 @@ pub fn action(
     Rc::new(run)
 }
 
-/// A menu row whose feature hasn't landed yet: run it and the app reports where it went.
-/// TODO(port): replace each `todo(...)` row with the real behaviour as its feature module lands.
-pub fn todo(message: &'static str) -> MenuAction {
-    action(move |this, _, cx| this.toast(message, cx))
-}
-
 /// Run an action against the current view; `close` mirrors DropdownMenu (selecting an item closes).
 pub fn attach_action(
     row: Stateful<Div>,

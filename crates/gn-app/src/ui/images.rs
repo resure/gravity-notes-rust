@@ -686,7 +686,7 @@ fn spawn_load(cx: &mut App, store: &Store, reference: &str) {
     let reference_owned = reference.to_string();
     let task = cx.spawn(async move |cx: &mut AsyncApp| {
         let result = background.await;
-        cx.update(|cx| finish_load(cx, store_id, &reference_owned, generation, result));
+        let _ = cx.update(|cx| finish_load(cx, store_id, &reference_owned, generation, result));
     });
     task.detach();
 }
@@ -842,7 +842,7 @@ fn revalidate(cx: &mut App, store: &Store, force: bool) {
         .spawn(async move { background_store.list_attachments().unwrap_or_default() });
     let task = cx.spawn(async move |cx: &mut AsyncApp| {
         let attachments = background.await;
-        cx.update(|cx| {
+        let _ = cx.update(|cx| {
             let stamps: HashMap<String, AttachmentStamp> = attachments
                 .into_iter()
                 .map(|meta| {
@@ -1030,7 +1030,9 @@ fn request_decode(cx: &mut App, store_id: usize, reference: &str) {
     });
     let task = cx.spawn(async move |cx: &mut AsyncApp| {
         let result = background.await;
-        cx.update(|cx| finish_decode(cx, store_id, &reference_owned, generation, result));
+        let _ = cx.update(|cx| {
+            finish_decode(cx, store_id, &reference_owned, generation, result);
+        });
     });
     task.detach();
 }

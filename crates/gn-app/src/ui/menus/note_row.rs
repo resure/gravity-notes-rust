@@ -10,7 +10,7 @@ use crate::widgets::menu::MenuItemData;
 
 use super::{
     ANCHOR_GAP, BuiltMenu, Geometry, LIST_TOOLBAR_HEIGHT, MenuItems, TOPBAR_HEIGHT, action, card,
-    group_list, groups_height, hint, todo,
+    group_list, groups_height, hint,
 };
 
 /// `.note-list__item { padding-right: 12px }` plus the 16px `⋯` glyph.

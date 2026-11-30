@@ -11,7 +11,7 @@ use crate::widgets::menu::MenuItemData;
 
 use super::{
     ANCHOR_GAP, BuiltMenu, Geometry, MenuItems, TOPBAR_HEIGHT, action, card, group_list,
-    groups_height, hint, todo,
+    groups_height, hint,
 };
 
 // Mirrors of `ui::folder_rail`'s row layout constants (that module keeps them private).

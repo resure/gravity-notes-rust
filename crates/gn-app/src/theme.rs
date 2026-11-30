@@ -240,7 +240,6 @@ pub const R_XS: f32 = 4.0;
 pub const R_SM: f32 = 6.0;
 pub const R_MD: f32 = 8.0;
 pub const R_LG: f32 = 12.0;
-pub const R_XL: f32 = 16.0;
 
 /// The `--fs-*` / `--lh-*` pairs, in pixels.
 pub const FS_LABEL: f32 = 11.0;
@@ -250,7 +249,6 @@ pub const LH_META: f32 = 14.0;
 pub const FS_UI_SM: f32 = 12.0;
 pub const LH_UI_SM: f32 = 16.0;
 pub const FS_TIME: f32 = 11.5;
-pub const LH_TIME: f32 = 15.0;
 pub const FS_PREVIEW: f32 = 12.0;
 pub const LH_PREVIEW: f32 = 16.0;
 pub const FS_MENU: f32 = 13.0;
@@ -682,10 +680,12 @@ pub fn init(cx: &mut App) {
     cx.set_global(ThemeGlobal(Arc::new(theme)));
 }
 
+#[allow(dead_code)] // convenience accessors for tests/scratch apps.
 pub fn set_theme(cx: &mut App, theme: Theme) {
     cx.set_global(ThemeGlobal(Arc::new(theme)));
 }
 
+#[allow(dead_code)]
 pub fn theme(cx: &App) -> Arc<Theme> {
     cx.global::<ThemeGlobal>().0.clone()
 }

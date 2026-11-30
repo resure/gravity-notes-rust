@@ -13,7 +13,7 @@ use crate::widgets::menu::MenuItemData;
 
 use super::{
     ANCHOR_GAP, BuiltMenu, DotKind, Geometry, MenuItems, ORB_BOTTOM, ORB_MENU_WIDTH, action, card,
-    dot, hairline, hint, item_list, leading_icon, row, set_theme_submenu, theme_submenu_open, todo,
+    dot, hairline, hint, item_list, leading_icon, row, set_theme_submenu, theme_submenu_open,
 };
 
 /// How many workspaces the orb lists inline; the switcher dialog lists them all.
