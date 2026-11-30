@@ -451,6 +451,8 @@ pub struct BlockEditor {
     /// layout pass so a screenshot can show menus/gutters that need a pointer or a keystroke.
     #[cfg(debug_assertions)]
     debug_applied: bool,
+    /// The app-wide keystroke interceptor that claims Escape/⌘D while this editor is focused.
+    keystroke_claims: Option<gpui::Subscription>,
 }
 
 // The public surface below is wired by the app (`editor_pane`/`app`); until that lands, the
@@ -465,10 +467,41 @@ impl BlockEditor {
         on_change: impl Fn(Vec<Block>, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Escape and ⌘D are unmatched-context app bindings, so they dispatch from the window root
+        // before any element action listener could claim them (an element `on_action` runs in the
+        // bubble phase, after the app's own listener). A keystroke interceptor is the one hook that
+        // runs first; it yields to other surfaces by comparing the focus handle.
+        let focus_handle = cx.focus_handle();
+        let weak = cx.entity().downgrade();
+        let claimed_handle = focus_handle.clone();
+        let keystroke_claims = cx.intercept_keystrokes(move |event, window, cx| {
+            let keystroke = &event.keystroke;
+            let escape = keystroke.key == "escape";
+            let duplicate = (keystroke.modifiers.platform || keystroke.modifiers.control)
+                && keystroke.key.eq_ignore_ascii_case("d");
+            if !escape && !duplicate {
+                return;
+            }
+            let editor_focused = weak
+                .update(cx, |editor, _| editor.focus_handle.is_focused(window))
+                .unwrap_or(false);
+            if !editor_focused {
+                return;
+            }
+            let handled = weak
+                .update(cx, |editor, cx| {
+                    editor.claim_app_chord(escape, duplicate, cx)
+                })
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
         Self {
+            keystroke_claims: Some(keystroke_claims),
             document: EditorDocument::new(blocks),
             options,
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             on_change: Some(Box::new(on_change)),
             shaping: ShapingCache::default(),
             layout: None,
@@ -1662,20 +1695,6 @@ impl BlockEditor {
             cx.stop_propagation();
             return;
         }
-        if key == "escape" {
-            // The Escape action normally gets here first (see `action_escape`); this is the
-            // fallback for a build without the binding.
-            if self.slash.is_some() || self.block_menu.is_some() {
-                self.close_menus();
-            } else if self.block_selection.is_some() {
-                self.clear_block_selection();
-            } else {
-                self.enter_block_selection();
-            }
-            cx.notify();
-            cx.stop_propagation();
-            return;
-        }
         if self.slash.is_some() && matches!(key.as_str(), "left" | "right" | "home" | "end") {
             // Moving the caret away from the trigger ends the menu, as it does in the original.
             self.close_slash();
@@ -2579,11 +2598,6 @@ impl Render for BlockEditor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            // ⌘D and Escape are claimed in the CAPTURE phase: app-level bindings dispatch actions
-            // from the window root down, so a bubble listener here would only see them after the
-            // app had already duplicated the note / stepped out of the editor.
-            .capture_action(cx.listener(Self::action_escape))
-            .capture_action(cx.listener(Self::action_duplicate_note))
             .on_action(cx.listener(Self::action_backspace))
             .on_action(cx.listener(Self::action_delete))
             .on_action(cx.listener(Self::action_enter))
@@ -2617,50 +2631,42 @@ impl Render for BlockEditor {
 }
 
 impl BlockEditor {
-    /// Escape, claimed before the app's ladder: menus first, then a drag, then the block selection,
-    /// then "select the caret's block" — the original's `Escape` in a block. A second Escape with
-    /// nothing selected is forwarded to the shell (which steps focus back to the note list).
-    fn action_escape(
-        &mut self,
-        _: &crate::actions::Escape,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Claim the two app-level chords while the editor owns the keyboard. Returns whether the
+    /// keystroke was consumed; `false` lets the app's own binding run.
+    ///
+    /// Escape walks the original's dismissal ladder: close a menu, cancel a drag, clear the block
+    /// selection, then select the caret's block. Clearing the selection is deliberately NOT
+    /// consumed — a second Escape should step focus out of the editor, as the original's
+    /// `onEscape` does, and the shell owns that step.
+    fn claim_app_chord(&mut self, escape: bool, duplicate: bool, cx: &mut Context<Self>) -> bool {
+        if duplicate {
+            if self.block_selection.is_none() {
+                return false;
+            }
+            let ids = self.block_action_ids();
+            self.duplicate_block_targets(&ids, true, cx);
+            return true;
+        }
+        if !escape {
+            return false;
+        }
         if self.slash.is_some() || self.block_menu.is_some() {
             self.close_menus();
             cx.notify();
-            cx.stop_propagation();
-            return;
+            return true;
         }
         if self.drag.is_some() || self.handle_press.is_some() {
             self.cancel_drag(cx);
-            cx.stop_propagation();
-            return;
+            return true;
         }
         if self.block_selection.is_some() {
             self.clear_block_selection();
             cx.notify();
-            cx.stop_propagation();
-            return;
+            return false;
         }
         self.enter_block_selection();
         cx.notify();
-        cx.stop_propagation();
-    }
-
-    /// ⌘D is the app's "duplicate note" chord; with a block selection it means duplicate blocks.
-    fn action_duplicate_note(
-        &mut self,
-        _: &crate::actions::DuplicateNote,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.block_selection.is_none() {
-            return;
-        }
-        let ids = self.block_action_ids();
-        self.duplicate_block_targets(&ids, true, cx);
-        cx.stop_propagation();
+        true
     }
 }
 

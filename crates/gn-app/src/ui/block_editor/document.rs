@@ -1422,18 +1422,19 @@ impl EditorDocument {
         let len = doc.text().len();
         let start = range.start.min(len);
         let end = range.end.min(len).max(start);
-        let rest_doc = Self::slice_doc(&doc, end..len);
-        let rest_html = if rest_doc.is_empty() {
+        // Delete the typed trigger + query; the words BEFORE it stay, exactly as the browser's
+        // `deleteTextRange` left them (the original then re-reads the whole block as `rest`).
+        let mut remaining = doc;
+        remaining.apply_edit(start, end, "");
+        let remaining_html = if remaining.is_empty() {
             String::new()
         } else {
-            rest_doc.to_html()
+            remaining.to_html()
         };
-        let rest_text = rest_doc.text();
-        let mut head = doc;
-        head.apply_edit(start, end, "");
+        let remaining_text = remaining.text();
 
         if block_type == BlockType::Divider {
-            if rest_html.is_empty() {
+            if remaining.is_empty() {
                 // The emptied line becomes the rule; a paragraph takes the caret.
                 let id = self.blocks[block].id.clone();
                 self.docs.remove(&id);
@@ -1450,8 +1451,8 @@ impl EditorDocument {
                 self.selection = Selection::collapsed(Cursor::new(block + 1, 0));
                 return Some(Cursor::new(block + 1, 0));
             }
-            // Text after the caret stays, and the rule + a paragraph follow it.
-            self.set_inline(block, rest_doc);
+            // Text around the trigger stays, and the rule + a paragraph follow it.
+            self.set_inline(block, remaining);
             let depth = self.blocks[block].depth_or_zero();
             let mut divider = new_block(BlockType::Divider, "");
             divider.depth = Some(depth);
@@ -1467,53 +1468,30 @@ impl EditorDocument {
         }
 
         let target = &mut self.blocks[block];
-        let old_type = target.block_type;
         target.block_type = block_type;
         target.checked = None;
         target.collapsed = None;
+        target.table = None;
         if block_type != BlockType::Numbered {
             target.list_start = None;
         }
         match block_type {
             BlockType::Table => {
                 target.html = String::new();
-                target.table = Some(gn_core::block_model::new_table_data(&rest_html));
+                target.table = Some(gn_core::block_model::new_table_data(&remaining_html));
             }
             BlockType::Image => {
                 target.html = String::new();
-                target.table = None;
                 target.image = Some(gn_core::block_model::ImageData {
                     src: String::new(),
-                    alt: (!rest_text.is_empty()).then_some(rest_text.clone()),
+                    alt: (!remaining_text.is_empty()).then_some(remaining_text.clone()),
                     width: None,
                     height: None,
                 });
             }
-            BlockType::Code => {
-                target.html = rest_html.clone();
-                target.table = None;
-            }
             _ => {
-                target.html = if old_type == BlockType::Table {
-                    // A table's cells become the text, exactly as `turnInto` does.
-                    target
-                        .table
-                        .as_ref()
-                        .map(|table| {
-                            table
-                                .cells
-                                .iter()
-                                .flatten()
-                                .filter(|cell| !cell.is_empty())
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join("<br>")
-                        })
-                        .unwrap_or_else(|| rest_html.clone())
-                } else {
-                    rest_html.clone()
-                };
-                target.table = None;
+                // Code keeps the remaining words literally; every other type keeps their markup.
+                target.html = remaining_html.clone();
             }
         }
         let id = self.blocks[block].id.clone();

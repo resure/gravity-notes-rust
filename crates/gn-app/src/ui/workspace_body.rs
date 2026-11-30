@@ -14,6 +14,34 @@ pub fn render(
 ) -> impl IntoElement {
     let theme = state.theme.clone();
     let viewport_width = f32::from(viewport.width);
+    // Narrow windows use the original's single-pane push layout (`useIsNarrow`): the list and the
+    // editor each take the whole body width and exactly one is shown.
+    let narrow = viewport_width <= crate::app::MOBILE_MAX_WIDTH;
+    if narrow {
+        let editor = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(theme.bg_paper)
+            .font_family(tokens::UI_FONT)
+            .child(editor_pane::render(state, cx));
+        let pane: gpui::AnyElement = if state.mobile_pane == crate::app::MobilePane::List {
+            note_list::render(state, viewport_width, cx).into_any_element()
+        } else {
+            editor.into_any_element()
+        };
+        return div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .relative()
+            .overflow_hidden()
+            .child(pane);
+    }
     let mut body = div()
         .flex_1()
         .min_h_0()

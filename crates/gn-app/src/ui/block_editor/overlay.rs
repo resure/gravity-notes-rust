@@ -32,6 +32,7 @@ impl BlockEditor {
     pub(super) fn build_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut layer = div().absolute().inset_0();
         let mut anything = false;
+        self.menu_rect_local = None;
 
         if self.slash.is_some() {
             if let Some(card) = self.build_slash_menu(cx) {
@@ -97,8 +98,12 @@ impl BlockEditor {
     }
 
     /// The floating card: paper, hairline + shadow-3, 10px radius, 4px padding.
-    fn card(&self, left: f32, top: f32, height: f32) -> Stateful<Div> {
+    fn card(&mut self, left: f32, top: f32, height: f32) -> Stateful<Div> {
         let (left, top) = self.layer_point(left, top);
+        let clamped_height = height.min(menus::MENU_MAX_HEIGHT);
+        // Remember the card's rectangle: a window-level press outside it dismisses the menu (and a
+        // press inside it belongs to the menu).
+        self.menu_rect_local = Some((left, top, left + MENU_WIDTH, top + clamped_height));
         div()
             .id("block-editor-menu")
             .absolute()

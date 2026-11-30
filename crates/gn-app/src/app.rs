@@ -95,6 +95,17 @@ pub enum GateState {
     Error(String),
 }
 
+/// Breakpoint of the single-pane push layout (`useIsNarrow.ts`'s `MOBILE_MAX_WIDTH`).
+pub const MOBILE_MAX_WIDTH: f32 = 700.0;
+
+/// Which pane the narrow layout is showing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MobilePane {
+    #[default]
+    List,
+    Editor,
+}
+
 /// Which popup menu is open, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuKind {
@@ -211,6 +222,8 @@ pub struct GravityNotes {
     _watch_task: Option<Task<()>>,
     /// An in-flight panel-divider drag (width is applied live, persisted on release).
     pub resizing: Option<PanelResize>,
+    /// The narrow layout's active pane (ignored on wide windows).
+    pub mobile_pane: MobilePane,
     /// Row under the pointer, for the hover-revealed `⋯` affordances.
     pub hovered_note: Option<String>,
     pub hovered_folder: Option<String>,
@@ -292,6 +305,7 @@ impl GravityNotes {
             _appearance_subscription: None,
             watcher: None,
             _watch_task: None,
+            mobile_pane: MobilePane::List,
             resizing: None,
             hovered_note: None,
             hovered_folder: None,
@@ -618,6 +632,7 @@ impl GravityNotes {
                             base_updated_at: note.meta.updated_at.unwrap_or(0),
                             conflict: None,
                         });
+                        this.mobile_pane = MobilePane::Editor;
                         this.source_editor = None;
                         this.source_editor_note = None;
                         this.block_editor = None;
@@ -1975,10 +1990,23 @@ impl GravityNotes {
             cx.notify();
             return;
         }
+        if self.mobile_pane == MobilePane::Editor {
+            self.mobile_pane = MobilePane::List;
+            cx.notify();
+            return;
+        }
         if self.session.is_some() {
             self.session = None;
             self.set_active_note_metadata(None, cx);
             let _ = window;
+            cx.notify();
+        }
+    }
+
+    /// The narrow layout's Back button: return to the list, keeping the note open underneath.
+    pub fn mobile_back(&mut self, cx: &mut Context<Self>) {
+        if self.mobile_pane != MobilePane::List {
+            self.mobile_pane = MobilePane::List;
             cx.notify();
         }
     }
@@ -2255,6 +2283,14 @@ impl GravityNotes {
                 if let Some(mode) = gn_core::types::SortMode::parse(arg) {
                     self.set_sort_mode(mode, cx);
                 }
+            }
+            "mobile" => {
+                self.mobile_pane = if arg == "editor" {
+                    MobilePane::Editor
+                } else {
+                    MobilePane::List
+                };
+                cx.notify();
             }
             "toolbar" => {
                 self.prefs.show_toolbar = !self.prefs.show_toolbar;

@@ -106,7 +106,17 @@ fn main() {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(1100.0), px(740.0)), cx);
+        // `GN_WINDOW_SIZE=560x700` opens at a specific size (screenshot verification of the
+        // narrow single-pane layout without synthetic resize events).
+        let mut window_width = 1100.0f32;
+        let mut window_height = 740.0f32;
+        if let Ok(spec) = std::env::var("GN_WINDOW_SIZE") {
+            if let Some((width, height)) = spec.split_once('x') {
+                window_width = width.trim().parse().unwrap_or(window_width);
+                window_height = height.trim().parse().unwrap_or(window_height);
+            }
+        }
+        let bounds = Bounds::centered(None, size(px(window_width), px(window_height)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(300.0), px(380.0))),

@@ -41,7 +41,7 @@ case-for-case (395 gn-core tests).
 | Optional editor toolbar | yes | yes (stub actions) | marks wired to pass-2 editor commands later |
 | Note icons (experimental) + emoji | yes | yes | tile/emoji/glyph in list + title |
 | Keyboard shortcuts (47-row table) | yes | partial | table ported; keymap covers app-level actions; dialog/list navigation refined next |
-| Narrow (≤700px) single-pane push layout + swipe back | yes | **not yet** | gap |
+| Narrow (≤700px) single-pane push layout, mobile top bar with Back | yes | yes (swipe-back gesture not ported) | `MobilePane` + narrow branches in top_bar/workspace_body; verified at 560×700 |
 | Multiple windows (workspace windows, per-note windows) | yes | **not yet** | gap |
 
 ## Content: block editor / source / preview

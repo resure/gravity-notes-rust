@@ -21,9 +21,12 @@ pub fn render(
     state: &GravityNotes,
     viewport: Size<Pixels>,
     cx: &mut Context<GravityNotes>,
-) -> impl IntoElement {
+) -> gpui::AnyElement {
     let theme = state.theme.clone();
     let width = f32::from(viewport.width);
+    if width <= crate::app::MOBILE_MAX_WIDTH {
+        return narrow_bar(state, &theme, width, cx);
+    }
     let search_width = SEARCH_MAX_WIDTH.min(width - 2.0 * 190.0);
     let center = width / 2.0;
     let search_left = center - search_width / 2.0;
@@ -54,6 +57,7 @@ pub fn render(
         .child(actions)
         .child(search)
         .child(orb)
+        .into_any_element()
 }
 
 fn pane_toggle(
@@ -205,5 +209,98 @@ fn note_actions(
         })
         .hover(move |this| this.bg(t.bg_hover))
         .child(glyph("dots", 16.0, t.text_2))
+        .into_any_element()
+}
+
+
+/// The narrow (single-pane push) top bar: Back · orb · search · note ⋯, all in flow.
+fn narrow_bar(
+    state: &GravityNotes,
+    theme: &Theme,
+    width: f32,
+    cx: &mut Context<GravityNotes>,
+) -> gpui::AnyElement {
+    let t = theme.clone();
+    let editor_pane = state.mobile_pane == crate::app::MobilePane::Editor;
+    let back = div()
+        .id("mobile-back")
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(26.0))
+        .h(px(26.0))
+        .rounded(px(tokens::R_SM))
+        .cursor_pointer()
+        .hover({
+            let hover = t.bg_hover;
+            move |this| this.bg(hover)
+        })
+        .on_click(cx.listener(|this, _, _window, cx| this.mobile_back(cx)))
+        .child(glyph("chevron-left", 15.0, t.text_2));
+    let orb = div()
+        .id("mobile-orb")
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(26.0))
+        .h(px(26.0))
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _, _window, cx| this.toggle_orb_menu(cx)))
+        .child(div().w(px(18.0)).h(px(18.0)).rounded_full().bg(t.accent));
+    let search_width = (width - 2.0 * 12.0 - 26.0 - 26.0 - 26.0 - 3.0 * 8.0).max(80.0);
+    let search = div()
+        .id("mobile-search")
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(7.0))
+        .h(px(27.0))
+        .px(px(9.0))
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(t.line)
+        .bg(t.bg_paper)
+        .child(glyph("search", 12.0, t.text_3))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .child(state.search_input.clone()),
+        );
+    let actions = div()
+        .id("mobile-note-actions")
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(26.0))
+        .h(px(26.0))
+        .rounded(px(tokens::R_SM))
+        .child(glyph("dots", 16.0, t.text_2));
+    let _ = search_width;
+    div()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .py(px(6.0))
+        .pr(px(12.0))
+        .pl(px(96.0))
+        .border_b_1()
+        .border_color(t.line)
+        .bg(t.bg_panel)
+        .text_color(t.text_1)
+        .font_family(tokens::UI_FONT)
+        .when(editor_pane, |this| this.child(back))
+        .child(orb)
+        .child(search)
+        .child(actions)
         .into_any_element()
 }
