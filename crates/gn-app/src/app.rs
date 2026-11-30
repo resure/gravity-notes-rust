@@ -240,6 +240,11 @@ pub struct GravityNotes {
     pub mobile_pane: MobilePane,
     /// The narrow layout's folder drawer (the rail is an overlay there, like the original's phone UI).
     pub mobile_rail_open: bool,
+    /// True when this window was opened for one note ("Open in New Window"): its native title
+    /// tracks the note, while workspace windows show "<workspace> — Gravity Notes".
+    note_window: bool,
+    /// The currently applied native window title (avoids re-setting it every frame).
+    window_title: String,
     /// Inline rename in the note list: the note being renamed, and the field's entity.
     pub renaming_note: Option<String>,
     /// Inline editing in the folder rail (rename a folder or name a new subfolder).
@@ -345,6 +350,8 @@ impl GravityNotes {
             _watch_task: None,
             mobile_pane: MobilePane::List,
             mobile_rail_open: false,
+            note_window: launch.note.is_some(),
+            window_title: "Gravity Notes".to_string(),
             pending_open_note: launch.note.clone(),
             resizing: None,
             hovered_note: None,
@@ -1291,6 +1298,22 @@ impl Render for GravityNotes {
                     }
                 }
             }
+        }
+        // Native title parity: note windows track their note, workspace windows their folder.
+        let desired_title = if self.note_window {
+            self.session
+                .as_ref()
+                .map(|session| session.meta.title.clone())
+                .unwrap_or_else(|| "Gravity Notes".to_string())
+        } else {
+            match &self.active {
+                Some(active) => format!("{} \u{2014} Gravity Notes", active.entry.label),
+                None => "Gravity Notes".to_string(),
+            }
+        };
+        if desired_title != self.window_title {
+            window.set_window_title(&desired_title);
+            self.window_title = desired_title;
         }
         let viewport = window.viewport_size();
         let theme = self.theme.clone();

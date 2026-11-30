@@ -83,3 +83,14 @@ case-for-case (395 gn-core tests).
 - Mobile: narrow single-pane layout works, but the rail drawer and swipe-back gesture are not ported.
 - macOS menu bar is minimal (About placeholder, Quit, Window minimise/close); the original's default
   Tauri menus (Edit/View/Window) are not reproduced.
+
+## Evidence
+
+`scripts/capture-evidence.sh` regenerates `docs/evidence/*.jpg` from the demo vault: the wide
+layouts in light and dark, every popup menu and dialog, the block editor's slash menu / block menu /
+hover gutter / drop indicator / wiki picker / table editing / image hover, the three editor modes,
+and the narrow single-pane layout with its folder drawer.
+
+Reference side: the original web build is captured at the same 1100×740@2x window with Playwright
+(`/tmp/pw/suite.mjs` against a Vite dev server of `../gravity-notes`); those images are the oracle
+for the measurements quoted in this report and in the module docs.
