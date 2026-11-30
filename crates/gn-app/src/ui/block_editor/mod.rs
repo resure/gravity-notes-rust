@@ -56,7 +56,7 @@ use self::document::{Cursor, EditorDocument, Mark, Selection};
 
 use self::layout::{ChromeHit, DocLayout, ShapingCache};
 pub use self::render::{paint_document, ChromeState};
-use self::menus::{BlockMenuPage, MenuAnchor, Viewport};
+use self::menus::{BlockMenuPage, MenuAnchor};
 
 // ---------------------------------------------------------------------------------------------
 // Options
@@ -365,13 +365,6 @@ impl SlashState {
         document.block_index(&self.block_id)
     }
 
-    /// The document position the menu hangs from — the caret after the trigger + query.
-    fn caret(&self, document: &mut EditorDocument) -> Option<Cursor> {
-        let index = self.block_index(document)?;
-        let text = document.text_of(index);
-        let offset = (self.anchor + self.slash_len + self.query.len()).min(text.len());
-        Some(Cursor::new(index, offset))
-    }
 }
 
 /// The open block-actions menu (`BlockMenu.tsx`).
@@ -452,7 +445,7 @@ pub struct BlockEditor {
     #[cfg(debug_assertions)]
     debug_applied: bool,
     /// The app-wide keystroke interceptor that claims Escape/⌘D while this editor is focused.
-    keystroke_claims: Option<gpui::Subscription>,
+    _keystroke_claims: Option<gpui::Subscription>,
 }
 
 // The public surface below is wired by the app (`editor_pane`/`app`); until that lands, the
@@ -473,7 +466,6 @@ impl BlockEditor {
         // runs first; it yields to other surfaces by comparing the focus handle.
         let focus_handle = cx.focus_handle();
         let weak = cx.entity().downgrade();
-        let claimed_handle = focus_handle.clone();
         let keystroke_claims = cx.intercept_keystrokes(move |event, window, cx| {
             let keystroke = &event.keystroke;
             let escape = keystroke.key == "escape";
@@ -498,7 +490,7 @@ impl BlockEditor {
             }
         });
         Self {
-            keystroke_claims: Some(keystroke_claims),
+            _keystroke_claims: Some(keystroke_claims),
             document: EditorDocument::new(blocks),
             options,
             focus_handle,
@@ -1296,6 +1288,57 @@ impl BlockEditor {
         }
     }
 
+    /// Keys the open block menu consumes: arrows walk the rows (or the colour grid) and Enter
+    /// activates the highlighted one.
+    fn on_block_menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.block_menu.clone() else {
+            return false;
+        };
+        let direction = match key {
+            "up" => -1,
+            "down" => 1,
+            _ => 0,
+        };
+        if direction != 0 {
+            let (current_type, current_color) = self.block_menu_context();
+            let next = match menu.page {
+                BlockMenuPage::Main | BlockMenuPage::Turn => {
+                    let rows = menus::block_menu_rows(menu.page, current_type, current_color);
+                    menus::next_block_menu_row(&rows, menu.active, direction)
+                }
+                BlockMenuPage::Color => menus::next_color_option(menu.active, direction),
+            };
+            if let Some(menu) = &mut self.block_menu {
+                menu.active = next;
+            }
+            cx.notify();
+            return true;
+        }
+        if key == "enter" || key == "tab" {
+            match menu.page {
+                BlockMenuPage::Color => {
+                    let color = menus::COLOR_OPTIONS
+                        .get(menu.active.min(menus::COLOR_OPTIONS.len() - 1))
+                        .map(|option| option.color);
+                    if let Some(color) = color {
+                        let ids = self.block_menu_ids();
+                        self.color_block_targets(&ids, color, cx);
+                    }
+                }
+                BlockMenuPage::Main | BlockMenuPage::Turn => {
+                    let (current_type, current_color) = self.block_menu_context();
+                    let rows = menus::block_menu_rows(menu.page, current_type, current_color);
+                    if let Some(menus::BlockMenuRow::Item { action, .. }) = rows.get(menu.active) {
+                        let action = *action;
+                        self.run_block_menu_action(action, cx);
+                    }
+                }
+            }
+            return true;
+        }
+        false
+    }
+
     /// The chord set a block selection claims (the original's document-level listener). Returns
     /// whether the chord was handled.
     fn on_block_selection_chord(
@@ -1685,6 +1728,11 @@ impl BlockEditor {
             return;
         }
 
+        // An open block menu walks its rows with the arrows and activates with Enter.
+        if self.block_menu.is_some() && self.on_block_menu_key(&key, cx) {
+            cx.stop_propagation();
+            return;
+        }
         // The slash menu owns the arrows and Enter/Tab while it is up; ordinary text still types
         // through it (and re-filters the list in `after_edit`).
         if self.slash.is_some() && self.on_slash_menu_key(&key, cx) {
@@ -2683,11 +2731,7 @@ impl DocumentElement {
     /// keep tracking when the pointer leaves the editor (and end when it is released outside it),
     /// and a press anywhere in the window dismisses an open menu. `on_mouse_event` listeners live
     /// for one frame and are re-registered here, in paint, as the API requires.
-    fn register_window_pointer_listeners(
-        window: &mut Window,
-        editor: &Entity<BlockEditor>,
-        cx: &mut App,
-    ) {
+    fn register_window_pointer_listeners(window: &mut Window, editor: &Entity<BlockEditor>) {
         let moving = editor.clone();
         window.on_mouse_event(
             move |event: &MouseMoveEvent, phase: gpui::DispatchPhase, _window, cx| {
@@ -2808,7 +2852,7 @@ impl Element for DocumentElement {
             return;
         };
         // The IME's window: tell the platform this whole surface is the text input.
-        let (focus_handle, options, caret, selected, dragging, handle_block, menu_block, hovered, needs_pointer_tracking) = {
+        let (focus_handle, options, caret, selected, dragging, handle_block, hovered, needs_pointer_tracking) = {
             let editor = self.editor.read(cx);
             let focused = editor.focus_handle.is_focused(window);
             let selected = editor.block_selection_indices();
@@ -2830,11 +2874,6 @@ impl Element for DocumentElement {
                         .collect()
                 })
                 .unwrap_or_default();
-            let menu_block = editor
-                .block_menu
-                .as_ref()
-                .and_then(|menu| menu.target_ids.first())
-                .and_then(|id| editor.document.block_index(id));
             let hovered = editor
                 .hover_handle
                 .as_ref()
@@ -2853,7 +2892,6 @@ impl Element for DocumentElement {
                 selected,
                 dragging,
                 handle_block,
-                menu_block,
                 hovered,
                 needs_pointer_tracking,
             )
@@ -2864,14 +2902,13 @@ impl Element for DocumentElement {
             cx,
         );
         if needs_pointer_tracking {
-            Self::register_window_pointer_listeners(window, &self.editor, cx);
+            Self::register_window_pointer_listeners(window, &self.editor);
         }
         let chrome = ChromeState {
             caret,
             selected_blocks: &selected,
             handle_block,
             handle_hovered: hovered.is_some() && hovered == handle_block,
-            menu_block,
             dragging_blocks: &dragging,
             drop_target: self
                 .editor

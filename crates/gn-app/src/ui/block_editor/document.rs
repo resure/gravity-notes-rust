@@ -1376,7 +1376,6 @@ impl EditorDocument {
             return None;
         }
         let depth = self.blocks[index].depth_or_zero();
-        let mut inserted = self.blocks.len();
         let mut at = index + 1;
         while at < self.blocks.len() && self.blocks[at].depth_or_zero() > depth {
             at += 1;
@@ -1387,7 +1386,7 @@ impl EditorDocument {
         block.depth = Some(depth);
         block.blank_before = None;
         self.blocks.insert(at, block);
-        inserted = at;
+        let inserted = at;
         self.commit_structural(before);
         self.selection = Selection::collapsed(Cursor::new(inserted, 0));
         self.marked = None;
@@ -1594,7 +1593,7 @@ impl EditorDocument {
         if ids.is_empty() {
             return false;
         }
-        let applied = (color != gn_core::block_model::BlockColor::Default).then_some(color);
+        let applied = crate::ui::block_editor::menus::applied_color(color);
         let mut changed = false;
         for id in ids {
             if let Some(index) = self.block_index(id) {

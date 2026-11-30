@@ -134,10 +134,50 @@ fn main() {
             let view = cx.new(|cx| GravityNotes::new(window, cx));
             {
                 let view = view.downgrade();
+                let close_guard = view.clone();
                 window.on_window_should_close(cx, move |_window, cx| {
-                    view.update(cx, |this, cx| this.flush_before_close(cx))
+                    close_guard
+                        .update(cx, |this, cx| this.flush_before_close(cx))
                         .unwrap_or(true)
                 });
+                let quit_view = view.clone();
+                window.on_action(
+                    std::any::TypeId::of::<actions::Quit>(),
+                    move |_, phase, _window, cx| {
+                        if phase == gpui::DispatchPhase::Bubble {
+                            return;
+                        }
+                        let flushes = quit_view
+                            .update(cx, |this, cx| this.flush_before_close(cx))
+                            .unwrap_or(true);
+                        if flushes {
+                            cx.quit();
+                        }
+                    },
+                );
+                let close_view = view.clone();
+                window.on_action(
+                    std::any::TypeId::of::<actions::CloseWindow>(),
+                    move |_, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Bubble {
+                            return;
+                        }
+                        let flushes = close_view
+                            .update(cx, |this, cx| this.flush_before_close(cx))
+                            .unwrap_or(true);
+                        if flushes {
+                            window.remove_window();
+                        }
+                    },
+                );
+                window.on_action(
+                    std::any::TypeId::of::<actions::MinimizeWindow>(),
+                    move |_, phase, window, _cx| {
+                        if phase != gpui::DispatchPhase::Bubble {
+                            window.minimize_window();
+                        }
+                    },
+                );
             }
             // Debug harness: `GN_DEBUG=cmd,cmd,…` drives the UI from the CLI so screenshots and
             // behaviour can be verified without synthetic input events (which macOS blocks for

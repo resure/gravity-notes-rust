@@ -31,5 +31,10 @@ actions!(
         DuplicateNote,
         TrashNote,
         ToggleTheme,
+        Quit,
+        CloseWindow,
+        MinimizeWindow,
     ]
 );
+
+

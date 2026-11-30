@@ -28,8 +28,6 @@ pub struct ChromeState<'a> {
     pub handle_block: Option<usize>,
     /// Whether the pointer is on the handle (paints its hover pill).
     pub handle_hovered: bool,
-    /// The block whose actions menu is open (its handle stays up).
-    pub menu_block: Option<usize>,
     /// The subtree roots currently being dragged (painted faded).
     pub dragging_blocks: &'a [usize],
     /// Where the drag would drop.
@@ -43,7 +41,6 @@ impl Default for ChromeState<'_> {
             selected_blocks: &[],
             handle_block: None,
             handle_hovered: false,
-            menu_block: None,
             dragging_blocks: &[],
             drop_target: None,
         }

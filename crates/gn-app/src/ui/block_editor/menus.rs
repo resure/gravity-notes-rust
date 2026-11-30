@@ -156,10 +156,6 @@ pub const MENU_ITEMS: [BlockMenuItem; 16] = [
         icon: "CodeIcon",
     },
 ];
-/// How many rows [`MENU_ITEMS`] holds (the array length above; a plain `len()` is what the view
-/// code would like, but this keeps the menu-height maths const-friendly).
-pub const MENU_ITEM_COUNT: usize = 16;
-
 /// Slash-menu only: an image is inserted from a file rather than turned into, so it has no place in
 /// Turn into or the toolbar — exactly the original's split.
 pub const IMAGE_ITEM: BlockMenuItem = BlockMenuItem {
@@ -292,13 +288,6 @@ pub const SLASH_SECTION: &str = "Basic blocks";
 pub struct ColorOption {
     pub color: BlockColor,
     pub label: &'static str,
-}
-
-impl ColorOption {
-    /// Whether the swatch paints a background (the second palette section).
-    pub fn is_background(&self) -> bool {
-        self.color.is_background()
-    }
 }
 
 /// `COLOR_OPTIONS`, in order: Default then the nine text inks, then the nine backgrounds.
@@ -456,17 +445,6 @@ pub fn range_ids(blocks: &[Block], anchor_id: &str, focus_id: &str) -> HashSet<S
         .collect()
 }
 
-/// The indices between two anchors, in document order.
-pub fn range_indices(blocks: &[Block], anchor_id: &str, focus_id: &str) -> Vec<usize> {
-    let ids = range_ids(blocks, anchor_id, focus_id);
-    blocks
-        .iter()
-        .enumerate()
-        .filter(|(_, block)| ids.contains(&block.id))
-        .map(|(index, _)| index)
-        .collect()
-}
-
 /// Every block's id, in document order (⌘A over a block selection).
 pub fn all_ids(blocks: &[Block]) -> HashSet<String> {
     blocks.iter().map(|block| block.id.clone()).collect()
@@ -494,30 +472,6 @@ pub fn next_visible_index(blocks: &[Block], from: usize, direction: i32) -> Opti
 /// on (`selectionRoots`). Order is document order.
 pub fn selection_roots(blocks: &[Block], ids: &HashSet<String>) -> Vec<String> {
     gn_core::block_model::selection_roots(blocks, ids)
-}
-
-/// The block a new block selection starts from when `anchor` is stale: the nearest visible block.
-pub fn clamp_visible_index(blocks: &[Block], index: usize) -> usize {
-    let visible = visible_indices(blocks);
-    if visible.is_empty() {
-        return 0;
-    }
-    let index = index.min(blocks.len().saturating_sub(1));
-    if visible.binary_search(&index).is_ok() {
-        return index;
-    }
-    visible
-        .iter()
-        .copied()
-        .min_by_key(|candidate| {
-            // Tie-break towards the block after the hidden one: a hidden block sits inside the
-            // collapsed toggle above it, so its visible sibling is the natural landing spot.
-            (
-                (*candidate as i64 - index as i64).unsigned_abs(),
-                usize::from(*candidate < index),
-            )
-        })
-        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -596,15 +550,6 @@ pub fn find_drop_target(
         index: block.index,
         edge,
     })
-}
-
-/// The edge a pointer at `y` picks on a block spanning `top..bottom` (a drop directly on a block).
-pub fn edge_at(y: f32, top: f32, bottom: f32) -> DropEdge {
-    if y < top + (bottom - top) / 2.0 {
-        DropEdge::Before
-    } else {
-        DropEdge::After
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -929,18 +874,6 @@ pub fn slash_menu_height(rows: usize) -> f32 {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Turn into (blockConfig + documentModel)
-// ---------------------------------------------------------------------------------------------
-
-/// The block kind a turn-into applies. Faithful to `turnInto`: the picked type always wins, even
-/// when the block is already that type (the toggle-back-to-text rule belongs to the keyboard
-/// chords' `applyBlockType`, not to the menus).
-pub fn turn_into_type(current: BlockType, target: BlockType) -> BlockType {
-    let _ = current;
-    target
-}
-
-// ---------------------------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------------------------
 
@@ -1085,8 +1018,8 @@ mod tests {
             BlockColor::GrayBackground
         );
         assert_eq!(COLOR_OPTIONS[18].label, "Red background");
-        assert!(COLOR_OPTIONS[BACKGROUND_COLORS_AT].is_background());
-        assert!(!COLOR_OPTIONS[BACKGROUND_COLORS_AT - 1].is_background());
+        assert!(COLOR_OPTIONS[BACKGROUND_COLORS_AT].color.is_background());
+        assert!(!COLOR_OPTIONS[BACKGROUND_COLORS_AT - 1].color.is_background());
         // The palette is exactly the block model's colour list.
         assert_eq!(
             COLOR_OPTIONS.map(|option| option.color).to_vec(),
@@ -1142,8 +1075,6 @@ mod tests {
         let mut c = block(BlockType::Text, "c");
         c.id = "c".into();
         let blocks = vec![a, b, c];
-        assert_eq!(range_indices(&blocks, "a", "c"), vec![0, 1, 2]);
-        assert_eq!(range_indices(&blocks, "c", "b"), vec![1, 2]);
         let ids = range_ids(&blocks, "b", "c");
         assert_eq!(ids.len(), 2);
         assert!(ids.contains("b") && ids.contains("c"));
@@ -1164,7 +1095,6 @@ mod tests {
         assert_eq!(next_visible_index(&blocks, 0, 1), Some(2));
         assert_eq!(next_visible_index(&blocks, 2, -1), Some(0));
         assert_eq!(next_visible_index(&blocks, 0, -1), None);
-        assert_eq!(clamp_visible_index(&blocks, 1), 2);
     }
 
     #[test]
@@ -1240,12 +1170,6 @@ mod tests {
         assert_eq!(find_drop_target(&rects(), bounds(), 300.0, -1.0), None);
         assert_eq!(find_drop_target(&rects(), bounds(), 300.0, 601.0), None);
         assert_eq!(find_drop_target(&[], bounds(), 300.0, 40.0), None);
-    }
-
-    #[test]
-    fn edge_at_splits_a_rect_in_half() {
-        assert_eq!(edge_at(10.0, 0.0, 100.0), DropEdge::Before);
-        assert_eq!(edge_at(90.0, 0.0, 100.0), DropEdge::After);
     }
 
     // ---- auto scroll ----
@@ -1386,7 +1310,7 @@ mod tests {
                 BlockMenuRow::Separator => None,
             })
             .collect();
-        assert_eq!(items.len(), 1 + MENU_ITEM_COUNT);
+        assert_eq!(items.len(), 1 + 16);
         assert_eq!(items[0].1, BlockMenuAction::Back);
         assert_eq!(items[1].0, "Text");
         assert_eq!(items[1].1, BlockMenuAction::TurnInto(BlockType::Text));
@@ -1419,15 +1343,4 @@ mod tests {
         assert_eq!(next_color_option(COLOR_OPTIONS.len() - 1, 1), 0);
     }
 
-    #[test]
-    fn turn_into_always_uses_the_picked_type() {
-        assert_eq!(
-            turn_into_type(BlockType::Text, BlockType::Heading1),
-            BlockType::Heading1
-        );
-        assert_eq!(
-            turn_into_type(BlockType::Heading1, BlockType::Heading1),
-            BlockType::Heading1
-        );
-    }
 }

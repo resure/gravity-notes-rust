@@ -21,7 +21,7 @@ use super::menus::{
     TOOLBAR_HEIGHT,
 };
 use super::{BlockEditor, BlockEditorOptions};
-use gn_core::block_model::{BlockColor, BlockType};
+use gn_core::block_model::BlockType;
 use crate::ui::glyph::glyph;
 
 /// The selection toolbar's width (turn-into, colour, divider, duplicate, delete — `.sel-toolbar`).
@@ -305,7 +305,7 @@ impl BlockEditor {
     // -------------------------------------------------------------------------------------
 
     /// Current type / colour of the menu's first target, for the menu's dynamic labels.
-    fn block_menu_context(&self) -> (BlockType, Option<gn_core::block_model::BlockColor>) {
+    pub(super) fn block_menu_context(&self) -> (BlockType, Option<gn_core::block_model::BlockColor>) {
         let ids = self.block_menu_ids();
         let Some(block) = ids.first().and_then(|id| self.document.block_by_id(id)) else {
             return (BlockType::Text, None);
@@ -365,6 +365,10 @@ impl BlockEditor {
                                     *checked,
                                 )
                             };
+                            let mut row_element = row_element;
+                            if action == BlockMenuAction::Delete {
+                                row_element = row_element.text_color(self.options.danger);
+                            }
                             let row_element = row_element
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.run_block_menu_action(action, cx)
