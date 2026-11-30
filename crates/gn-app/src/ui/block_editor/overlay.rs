@@ -20,7 +20,6 @@ use super::menus::{
     self, BlockMenuAction, BlockMenuPage, BlockMenuRow, ColorOption, MenuAnchor, MENU_WIDTH,
     TOOLBAR_HEIGHT,
 };
-use super::table::CellPos;
 use super::{BlockEditor, BlockEditorOptions, TableAction};
 use crate::icons::{Icon, icon};
 use crate::ui::glyph::glyph;
@@ -76,7 +75,7 @@ impl BlockEditor {
             }
         }
         if self.alt_edit.is_some() {
-            if let Some(field) = self.build_alt_field(cx) {
+            if let Some(field) = self.build_alt_field() {
                 layer = layer.child(field);
                 anything = true;
             }
@@ -825,7 +824,7 @@ impl BlockEditor {
         Some(row.into_any_element())
     }
 
-    fn build_alt_field(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn build_alt_field(&mut self) -> Option<AnyElement> {
         let input = self.alt_edit.as_ref()?.input.clone();
         let block_id = self.alt_edit.as_ref()?.block_id.clone();
         let (_, image) = self.image_layout_rect(&block_id)?;
@@ -872,10 +871,14 @@ impl BlockEditor {
         let header_column = table.header_column.unwrap_or(false);
 
         let viewport = self.doc_viewport();
-        let width = 330.0;
+        let grid_left = f32::from(grid.left());
         let grid_right = f32::from(grid.right());
+        // The toolbar sits entirely over the grid's horizontal span so the pointer can travel onto
+        // it without leaving the table's hover envelope.
+        let width = (grid_right - grid_left).clamp(260.0, 460.0);
         let mut left = grid_right - width;
         left = left
+            .max(grid_left)
             .max(viewport.left + menus::MENU_VIEWPORT_MARGIN)
             .min(viewport.right - width - menus::MENU_VIEWPORT_MARGIN);
         let mut top = f32::from(grid.top()) - TABLE_TOOLBAR_HEIGHT - 4.0;

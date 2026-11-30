@@ -74,7 +74,12 @@ pub fn build(
             )
             .item(
                 MenuItemData::new("Rename").icon("pencil").hint(hint("f2")),
-                todo("Renaming from the list lands with inline row rename"),
+                {
+                    let target = id.clone();
+                    action(move |this, window, cx| {
+                        this.begin_rename_note(target.clone(), window, cx);
+                    })
+                },
             )
             .item(
                 MenuItemData::new("Move to…")

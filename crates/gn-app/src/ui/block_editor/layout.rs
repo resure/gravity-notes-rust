@@ -31,11 +31,11 @@ use super::decorate::{self, Decorated, WikiLinkSpan};
 use super::document::{Cursor, EditorDocument};
 use super::menus;
 use super::styles::{self, BlockStyle};
-use super::table::{self, CellPos, TableShape};
+use super::table::CellPos;
 use super::BlockEditorOptions;
 use crate::theme::NoteColor;
 use crate::ui::images::ImageSize;
-use crate::ui::inline::{InlineDoc, LinkKind, Marks};
+use crate::ui::inline::{InlineDoc, Marks};
 
 /// The caret-space ↔ shaped-text mapping of a decorated block. `None` for plain text, where the two
 /// spaces are identical. Owned by the shaped entry so a cache hit keeps the exact map it was shaped

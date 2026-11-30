@@ -179,7 +179,7 @@ impl Decorated {
 }
 
 fn hash_signature(parts: impl std::hash::Hash) -> u64 {
-    use std::hash::{Hash, Hasher};
+    use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     parts.hash(&mut hasher);
     hasher.finish()

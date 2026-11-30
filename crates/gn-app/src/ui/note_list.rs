@@ -57,6 +57,8 @@ pub fn render(
         .child(new_button(&theme, cx));
 
     let list_theme = theme.clone();
+    let renaming_note = state.renaming_note.clone();
+    let rename_input = state.rename_input.clone();
     let show_icons = state.prefs.show_note_icons;
     let icons: std::collections::HashMap<String, String> = state
         .active
@@ -100,6 +102,8 @@ pub fn render(
                     row_width,
                     show_icons,
                     icon.as_deref(),
+                    renaming_note.as_deref() == Some(note.id.as_str()),
+                    &rename_input,
                 );
                 let id = note.id.clone();
                 let entity = list_entity.clone();
@@ -262,6 +266,8 @@ fn row(
     row_width: f32,
     show_icons: bool,
     icon: Option<&str>,
+    renaming: bool,
+    rename_input: &gpui::Entity<crate::widgets::text_input::TextInput>,
 ) -> gpui::Stateful<gpui::Div> {
     let t = theme.clone();
     let date = format::list_time(note.updated_at);
@@ -305,7 +311,13 @@ fn row(
                 .when(pinned, |this| {
                     this.child(glyph("pin", 12.0, t.accent))
                 })
-                .child(
+                .child(if renaming {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(rename_input.clone())
+                        .into_any_element()
+                } else {
                     div()
                         .flex_1()
                         .min_w_0()
@@ -316,8 +328,9 @@ fn row(
                         .line_height(px(17.0))
                         .font_weight(gpui::FontWeight(560.0))
                         .text_color(t.text_1)
-                        .child(title.clone()),
-                )
+                        .child(title.clone())
+                        .into_any_element()
+                })
                 .child(
                     div()
                         .flex_none()

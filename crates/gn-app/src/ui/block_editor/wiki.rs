@@ -21,7 +21,7 @@ impl WikiSuggestItem {
     pub fn label(&self) -> String {
         match self {
             WikiSuggestItem::Note(note) => note.title.clone(),
-            WikiSuggestItem::Create(title) => format!("\u{201c}{title}\u{201d} \u{2014} create"),
+            WikiSuggestItem::Create(title) => format!("Create \u{201c}{title}\u{201d}"),
         }
     }
 
@@ -177,8 +177,11 @@ mod tests {
             assert_eq!(note.title, "Weekly Review");
         }
         assert!(matches!(items.last(), Some(WikiSuggestItem::Create(_))));
-        if let Some(WikiSuggestItem::Create(title)) = items.last() {
-            assert_eq!(title, "week");
+        if let Some(item) = items.last() {
+            if let WikiSuggestItem::Create(title) = item {
+                assert_eq!(title, "week");
+                assert_eq!(item.label(), "Create \u{201c}week\u{201d}");
+            }
         }
     }
 

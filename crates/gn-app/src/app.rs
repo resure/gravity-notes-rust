@@ -229,6 +229,9 @@ pub struct GravityNotes {
     pub resizing: Option<PanelResize>,
     /// The narrow layout's active pane (ignored on wide windows).
     pub mobile_pane: MobilePane,
+    /// Inline rename in the note list: the note being renamed, and the field's entity.
+    pub renaming_note: Option<String>,
+    pub rename_input: Entity<TextInput>,
     /// A note this window should open once its workspace snapshot lands (new-window requests).
     pending_open_note: Option<String>,
     /// Row under the pointer, for the hover-revealed `⋯` affordances.
@@ -277,6 +280,7 @@ impl GravityNotes {
         }
         let search_input = Self::make_search_input(&theme, cx);
         let title_input = Self::make_title_input(&theme, prefs.editor_font, cx);
+        let rename_input = Self::make_rename_input(&theme, cx);
 
         let last = launch
             .workspace
@@ -301,6 +305,8 @@ impl GravityNotes {
             ui: WorkspaceUiState::default(),
             search_input,
             title_input,
+            rename_input,
+            renaming_note: None,
             title_blur: None,
             save_generation: 0,
             search: String::new(),
@@ -2063,11 +2069,14 @@ impl GravityNotes {
     }
 
     pub fn on_rename_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.title_input.clone();
-        let _ = input.update(cx, |input, cx| {
-            input.select_all(cx);
-            input.focus(window, cx);
-        });
+        let note_id = self
+            .session
+            .as_ref()
+            .map(|session| session.meta.id.clone())
+            .or_else(|| self.visible_notes().first().map(|note| note.id.clone()));
+        if let Some(note_id) = note_id {
+            self.begin_rename_note(note_id, window, cx);
+        }
     }
 
     /// ⌘M: move the open (or selected) note into another folder.
@@ -2922,5 +2931,131 @@ impl GravityNotes {
             },
             false,
         );
+    }
+}
+
+
+impl GravityNotes {
+    fn make_rename_input(theme: &Theme, cx: &mut Context<Self>) -> Entity<TextInput> {
+        let style = InputStyle {
+            font_family: theme::UI_FONT.into(),
+            font_weight: gpui::FontWeight(560.0),
+            font_size: theme::FS_UI,
+            line_height: 17.0,
+            text_color: theme.text_1,
+            placeholder_color: theme.text_4,
+            selection_color: theme.text_selection(),
+            caret_color: theme.text_1,
+        };
+        let app = cx.entity();
+        let blur_app = app.clone();
+        let escape_app = app.clone();
+        cx.new(|cx| {
+            TextInput::new(style, cx)
+                .placeholder("Untitled")
+                .on_submit(move |_window, cx| {
+                    let _ = app.update(cx, |this, cx| this.commit_inline_rename(cx));
+                })
+                .on_escape(move |_window, cx| {
+                    let _ = escape_app.update(cx, |this, cx| this.cancel_inline_rename(cx));
+                })
+                .on_blur(move |_window, cx| {
+                    let _ = blur_app.update(cx, |this, cx| {
+                        if this.renaming_note.is_some() {
+                            this.commit_inline_rename(cx);
+                        }
+                    });
+                })
+        })
+    }
+
+    /// Begin the list's inline rename for a note (row menu Rename / F2).
+    pub fn begin_rename_note(
+        &mut self,
+        note_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(title) = self
+            .active
+            .as_ref()
+            .and_then(|active| active.notes.iter().find(|note| note.id == note_id))
+            .map(|note| note.title.clone())
+        else {
+            return;
+        };
+        let input = self.rename_input.clone();
+        let _ = input.update(cx, |input, cx| input.set_text(title, cx));
+        self.renaming_note = Some(note_id);
+        self.open_menu = None;
+        let input = self.rename_input.clone();
+        let _ = input.update(cx, |input, cx| {
+            input.select_all(cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Commit the inline rename; no-ops when the title is unchanged or empty.
+    pub fn commit_inline_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(note_id) = self.renaming_note.clone() else {
+            return;
+        };
+        let draft = self.rename_input.read(cx).content().trim().to_string();
+        let current = self
+            .active
+            .as_ref()
+            .and_then(|active| active.notes.iter().find(|note| note.id == note_id))
+            .map(|note| note.title.clone())
+            .unwrap_or_default();
+        if draft.is_empty() || draft == current {
+            self.renaming_note = None;
+            cx.notify();
+            return;
+        }
+        let Some(active) = &self.active else {
+            return;
+        };
+        let store = Arc::clone(&active.store);
+        let this = cx.entity().downgrade();
+        let task_id = note_id.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { store.rename(&task_id, &draft) });
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.renaming_note = None;
+                match result {
+                    Ok(meta) => {
+                        let old_id = note_id;
+                        if let Some(session) = &mut this.session {
+                            if session.meta.id == old_id {
+                                session.meta = meta.clone();
+                            }
+                        }
+                        if let Some(active) = this.active.as_mut() {
+                            if old_id != meta.id {
+                                active.metadata = gn_core::metadata::with_renamed(
+                                    &active.metadata,
+                                    &old_id,
+                                    &meta.id,
+                                );
+                            }
+                        }
+                        this.load_snapshot_with_window(cx);
+                    }
+                    Err(error) => this.toast(error.to_string(), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn cancel_inline_rename(&mut self, cx: &mut Context<Self>) {
+        if self.renaming_note.take().is_some() {
+            cx.notify();
+        }
     }
 }

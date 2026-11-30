@@ -2476,7 +2476,6 @@ impl EditorDocument {
         &mut self,
         index: usize,
         pos: super::table::CellPos,
-        caret: usize,
         edit: impl FnOnce(&mut InlineDoc) -> usize,
     ) -> Option<usize> {
         let table = self.table_data(index)?.clone();
@@ -2496,7 +2495,7 @@ impl EditorDocument {
         caret: usize,
         text: &str,
     ) -> Option<usize> {
-        self.edit_table_cell_text(index, pos, caret, |doc| {
+        self.edit_table_cell_text(index, pos, |doc| {
             let len = doc.text().len();
             let at = caret.min(len);
             doc.apply_edit(at, at, text);
@@ -2511,7 +2510,7 @@ impl EditorDocument {
         pos: super::table::CellPos,
         caret: usize,
     ) -> Option<usize> {
-        self.edit_table_cell_text(index, pos, caret, |doc| {
+        self.edit_table_cell_text(index, pos, |doc| {
             let text = doc.text();
             let at = caret.min(text.len());
             if at == 0 {
@@ -2531,7 +2530,7 @@ impl EditorDocument {
         pos: super::table::CellPos,
         caret: usize,
     ) -> Option<usize> {
-        self.edit_table_cell_text(index, pos, caret, |doc| {
+        self.edit_table_cell_text(index, pos, |doc| {
             let text = doc.text();
             let at = caret.min(text.len());
             if at >= text.len() {
@@ -2687,9 +2686,10 @@ impl EditorDocument {
         if self.blocks.len() <= 1 {
             return false;
         }
+        let before = self.snapshot_blocks();
         self.record(EditKind::Structural);
         self.blocks.remove(index);
-        self.commit_structural(self.blocks.clone());
+        self.commit_structural(before);
         self.coalesce = None;
         self.marked = None;
         self.selection = self.clamp_selection(self.selection);

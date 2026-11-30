@@ -56,7 +56,7 @@ use gpui::{
     px, relative, size,
 };
 
-use gn_core::block_model::{Block, BlockColor, BlockType, DropEdge, ImageData, TableData};
+use gn_core::block_model::{Block, BlockColor, BlockType, DropEdge};
 
 use self::document::{Cursor, EditorDocument, Mark, Selection};
 use self::table::{CellPos, TableShape};
@@ -64,7 +64,6 @@ use self::wiki::WikiSuggestItem;
 
 use self::layout::{ChromeHit, DocLayout, ShapingCache, WikiLayout};
 
-use crate::storage::Store;
 use crate::ui::images::ImageSize;
 use crate::widgets::text_input::{InputStyle, TextInput};
 
@@ -1182,7 +1181,10 @@ impl BlockEditor {
     /// Update the hovered gutter block from a pointer position.
     fn update_hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(local) = self.local_point(position) else {
-            if self.hover_handle.take().is_some() {
+            let changed = self.hover_handle.take().is_some()
+                | self.hover_image.take().is_some()
+                | self.hover_table.take().is_some();
+            if changed {
                 cx.notify();
             }
             return;
@@ -1812,7 +1814,7 @@ impl BlockEditor {
                 self.hover_handle = self.document.block(index).map(|block| block.id.clone());
             }
             "wikimenu" => {
-                let found = self.document.blocks().iter().enumerate().find_map(|(index, block)| {
+                let found = self.document.blocks().iter().enumerate().find_map(|(index, _block)| {
                     let text = self.document.text_of_cached(index);
                     decorate::wiki_spans(&text)
                         .first()
@@ -2487,6 +2489,12 @@ impl BlockEditor {
         let Some(text) = item.text() else {
             return;
         };
+        // A cell is one line: a pasted paragraph is flattened into it (complex paste stays out).
+        if self.table_edit.is_some() {
+            let flat: String = text.replace(['\n', '\r'], " ");
+            self.type_table_cell(&flat, cx);
+            return;
+        }
         self.document.insert_plain_text(&text);
         self.after_edit(cx);
     }
@@ -3171,11 +3179,32 @@ impl BlockEditor {
         if let Some(remove_anchor) = remove_anchor {
             self.document.delete_block_id(remove_anchor);
         }
-        if let (Some(store), Some(first)) = (self.host.store.clone(), ids.first()) {
+        if let Some(store) = self.host.store.clone() {
             crate::ui::images::prefetch_render_images(cx, &store, &references);
-            if let Some(index) = self.document.block_index(first) {
-                self.select_block(index);
-            }
+        }
+        // Keep the caret in text: after the inserted pictures when the `/image` trigger line was
+        // replaced and the block after it is editable, otherwise in the edited block (the original
+        // leaves the caret where it was).
+        let after = ids
+            .last()
+            .and_then(|id| self.document.block_index(id))
+            .map(|index| index + 1);
+        let fallback = after
+            .and_then(|index| {
+                self.document
+                    .block(index)
+                    .map(|block| (index, block.is_editable()))
+            })
+            .filter(|(_, editable)| *editable)
+            .map(|(index, _)| index)
+            .or_else(|| {
+                ids.last()
+                    .and_then(|id| self.document.block_index(id))
+                    .and_then(|index| self.document.next_editable_block(index))
+            });
+        if let Some(index) = fallback {
+            let len = self.document.text_of(index).len();
+            self.document.set_cursor(Cursor::new(index, len), false);
         }
         self.after_edit(cx);
     }
@@ -3210,11 +3239,6 @@ impl BlockEditor {
             bytes: image.bytes,
         };
         let anchor = self.caret_block().map(|(_, id)| id);
-        let depth = anchor
-            .as_deref()
-            .and_then(|id| self.document.block_by_id(id))
-            .map(|block| block.depth_or_zero())
-            .unwrap_or(0);
         let this = cx.entity().downgrade();
         cx.spawn(async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
             let stored = cx
@@ -4157,6 +4181,11 @@ impl BlockEditor {
         if !escape {
             return false;
         }
+        if self.link_editor.is_some() {
+            self.link_editor = None;
+            cx.notify();
+            return true;
+        }
         if self.wiki_menu.is_some() {
             self.close_wiki_menu();
             cx.notify();
@@ -4357,6 +4386,8 @@ impl Element for DocumentElement {
             let needs_pointer_tracking = editor.slash.is_some()
                 || editor.block_menu.is_some()
                 || editor.wiki_menu.is_some()
+                || editor.alt_edit.is_some()
+                || editor.link_editor.is_some()
                 || editor.drag.is_some()
                 || editor.handle_press.is_some();
             let image_store = editor.host.store.clone();
