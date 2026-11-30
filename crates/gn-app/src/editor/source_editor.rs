@@ -31,11 +31,25 @@
 //! those actions in a keymap, gpui dispatches the action and skips the raw fallback (action
 //! handlers stop propagation by default in the bubble phase), so a key is never handled twice.
 //!
-//! # Syntax highlighting (next pass)
+//! # Syntax highlighting
 //!
-//! Lines are shaped from per-byte [`SourceSpan`]s; the current default is one span covering the
-//! buffer with the theme's text colour. A markdown tokenizer can populate [`SourceEditor::set_spans`]
-//! with coloured/weighted spans and the painter picks them up with no other change.
+//! The Markdown source surface is highlighted like the original's CodeMirror editor: every logical
+//! line is tokenized by [`crate::ui::syntax::markdown_line_spans`] (headings, strong/emphasis/
+//! strikethrough, inline code, links and wiki links, blockquotes, list markers, YFM callout
+//! markers, fenced-code markers and the fenced code itself), and the resulting per-byte spans are
+//! turned into shaped runs by [`SourceEditor::runs_for_line`]. Plain-text notes get no highlighting.
+//!
+//! Lines are tokenized lazily, only when they are shaped, and cached per line together with the
+//! fenced-code state that decides their context; an edit drops the cache from the changed line
+//! onward ([`MarkdownCache`]). A 10k-line note therefore tokenizes only the lines a viewport paints
+//! (plus the lines between the cache head and the viewport after a jump), never the whole document
+//! per keystroke. [`SourceEditor::set_spans`] remains for callers that want to decorate text
+//! themselves; those spans are applied after the Markdown ones and win where they overlap.
+//!
+//! The palette comes from the editor's own [`SourceEditorTheme`] colours: the body ink says which
+//! theme mode we are in, and the accent wash's RGB is the accent swatch, so
+//! [`crate::ui::syntax::SourceSyntax::detect`] can rebuild the Sol tokens the original's
+//! `markdownStyle` reads (`--text-1/2/3`, `--link`).
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -46,10 +60,13 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight,
     GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render,
-    ScrollWheelEvent, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
-    Window, WrappedLine, actions, div, fill, font, point, prelude::*, px, relative, size,
+    ScrollWheelEvent, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine, actions, div, fill, font, point, prelude::*, px, relative,
+    size,
 };
 use unicode_segmentation::UnicodeSegmentation;
+
+use crate::ui::syntax::{self, MarkdownSpan, SourceSyntax};
 
 actions!(
     source_editor,
@@ -225,6 +242,7 @@ pub struct SourceSpan {
     pub weight: Option<FontWeight>,
     pub italic: bool,
     pub underline: bool,
+    pub strikethrough: bool,
 }
 
 impl SourceSpan {
@@ -235,6 +253,7 @@ impl SourceSpan {
             weight: None,
             italic: false,
             underline: false,
+            strikethrough: false,
         }
     }
 
@@ -255,6 +274,11 @@ impl SourceSpan {
 
     pub fn underline(mut self) -> Self {
         self.underline = true;
+        self
+    }
+
+    pub fn strikethrough(mut self) -> Self {
+        self.strikethrough = true;
         self
     }
 }
@@ -1266,6 +1290,100 @@ fn content_position(
 }
 
 // ────────────────────────────────────────────────────────────────────────────────────────────────
+/// Lines longer than this are not tokenized (they keep plain ink). A pathological note with one
+/// enormous logical line must not make a single shape pass quadratic.
+const MAX_HIGHLIGHT_LINE: usize = 20_000;
+
+/// One tokenized logical line. `hash` is the line text's hash, checked on every cache hit, so a
+/// buffer edit that bypassed [`SourceEditor::apply_raw_edit`]'s invalidation still re-tokenizes.
+struct CachedLine {
+    hash: u64,
+    spans: Rc<Vec<MarkdownSpan>>,
+    /// The fenced-code state at the end of this line, carried into the next.
+    fence_after: Option<syntax::Fence>,
+}
+
+/// The source surface's lazy Markdown tokenization cache.
+///
+/// Lines are tokenized only when [`MarkdownCache::line_spans`] first walks past them; the walk
+/// starts at the cache head, so a note opened at line 9000 tokenizes those 9000 lines once and
+/// every later viewport is a cache hit. The editor truncates the cache at the first edited line
+/// (any edit can change the fence state from there down), which keeps a keystroke O(visible lines).
+#[derive(Default)]
+struct MarkdownCache {
+    lines: Vec<CachedLine>,
+}
+
+fn hash_line(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl MarkdownCache {
+    fn clear(&mut self) {
+        self.lines.clear();
+    }
+
+    /// Drop everything from `line` onward — the edited line and every fenced-code state derived
+    /// from it.
+    fn invalidate_from(&mut self, line: usize) {
+        if self.lines.len() > line {
+            self.lines.truncate(line);
+        }
+    }
+
+    /// The spans for `line`, relative to the line's start, tokenizing the missing prefix first.
+    fn line_spans(
+        &mut self,
+        buffer: &TextBuffer,
+        line: usize,
+        syntax: &SourceSyntax,
+    ) -> Rc<Vec<MarkdownSpan>> {
+        if line >= buffer.line_count() {
+            return Rc::new(Vec::new());
+        }
+        if let Some(cached) = self.lines.get(line) {
+            if cached.hash != hash_line(buffer.line_text(line)) {
+                self.invalidate_from(line);
+            }
+        }
+        while self.lines.len() <= line {
+            let index = self.lines.len();
+            let text = buffer.line_text(index);
+            let hash = hash_line(text);
+            let fence_before = self
+                .lines
+                .last()
+                .and_then(|cached| cached.fence_after.clone());
+            let mut state = syntax::MarkdownState { fence: fence_before };
+            let spans = if text.len() <= MAX_HIGHLIGHT_LINE {
+                syntax::markdown_line_spans(text, &mut state, syntax)
+            } else {
+                Vec::new()
+            };
+            self.lines.push(CachedLine {
+                hash,
+                spans: Rc::new(spans),
+                fence_after: state.fence,
+            });
+        }
+        self.lines[line].spans.clone()
+    }
+}
+
+/// The Markdown palette for these options, when this surface is the raw-Markdown view.
+///
+/// `source_markdown` enables `markdown_continuation`; `plain_text` does not, which is exactly the
+/// split the original makes between the source surface's Markdown and plain-text mounts. The
+/// palette is rebuilt from the editor's own colours so no extra wiring is needed in `app.rs`.
+fn syntax_palette(options: &SourceEditorOptions) -> Option<SourceSyntax> {
+    options
+        .markdown_continuation
+        .then(|| SourceSyntax::detect(options.theme.text_color, options.theme.selection_color))
+}
+
 // The editor entity
 // ────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -1287,6 +1405,12 @@ pub struct SourceEditor {
     composition: bool,
     options: SourceEditorOptions,
     spans: Vec<SourceSpan>,
+    /// The Markdown palette when this surface highlights Markdown (source mode); `None` for
+    /// plain-text notes, which keep a single ink.
+    syntax: Option<SourceSyntax>,
+    /// Lazily tokenized Markdown line spans, keyed by logical line index and invalidated from the
+    /// first edited line onward.
+    markdown_cache: RefCell<MarkdownCache>,
     on_change: Option<ChangeCallback>,
     undo: UndoStack,
     layout: Rc<RefCell<EditorLayout>>,
@@ -1306,6 +1430,7 @@ impl SourceEditor {
         on_change: impl Fn(String, &mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        let syntax = syntax_palette(&options);
         Self {
             focus_handle: cx.focus_handle(),
             buffer: TextBuffer::new(text),
@@ -1314,6 +1439,8 @@ impl SourceEditor {
             composition: false,
             options,
             spans: Vec::new(),
+            syntax,
+            markdown_cache: RefCell::new(MarkdownCache::default()),
             on_change: Some(Box::new(on_change)),
             undo: UndoStack::new(),
             layout: Rc::new(RefCell::new(EditorLayout::default())),
@@ -1347,6 +1474,7 @@ impl SourceEditor {
     /// start, clears undo history and the scroll offset.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.buffer = TextBuffer::new(text);
+        self.markdown_cache.borrow_mut().clear();
         self.selection = Selection::collapsed(0);
         self.marked_range = None;
         self.composition = false;
@@ -1363,6 +1491,8 @@ impl SourceEditor {
 
     /// Swap typography/geometry in place (e.g. the Settings › editor font changes).
     pub fn set_options(&mut self, options: SourceEditorOptions, cx: &mut Context<Self>) {
+        self.syntax = syntax_palette(&options);
+        self.markdown_cache.borrow_mut().clear();
         self.options = options;
         self.config_rev = self.config_rev.wrapping_add(1);
         cx.notify();
@@ -1371,6 +1501,8 @@ impl SourceEditor {
     /// Update the colours without touching the text, selection or scroll position.
     pub fn set_theme(&mut self, theme: SourceEditorTheme, cx: &mut Context<Self>) {
         self.options.theme = theme;
+        self.syntax = syntax_palette(&self.options);
+        self.markdown_cache.borrow_mut().clear();
         self.config_rev = self.config_rev.wrapping_add(1);
         cx.notify();
     }
@@ -1484,6 +1616,8 @@ impl SourceEditor {
 
     /// Apply a replacement without undo/change bookkeeping; the caret lands after the inserted text.
     fn apply_raw_edit(&mut self, range: Range<usize>, new_text: &str) {
+        let dirty_line = self.buffer.line_of_offset(range.start);
+        self.markdown_cache.borrow_mut().invalidate_from(dirty_line);
         self.buffer.replace(range, new_text);
         self.text_rev = self.text_rev.wrapping_add(1);
         self.desired_x = None;
@@ -1867,6 +2001,7 @@ impl SourceEditor {
         cx: &mut Context<Self>,
     ) {
         self.buffer = TextBuffer::new(text);
+        self.markdown_cache.borrow_mut().clear();
         let start = self.clamp_offset(selection.range().start);
         let end = self.clamp_offset(selection.range().end).max(start);
         self.selection = Selection::new(start, end);
@@ -1926,9 +2061,8 @@ impl SourceEditor {
     }
 
     fn shape_line(&self, line: usize, wrap_width: f32, window: &mut Window) -> Option<WrappedLine> {
-        let range = self.buffer.line_range(line);
-        let text = self.buffer.as_str().get(range.clone())?.to_string();
-        let runs = self.runs_for_line(range);
+        let text = self.buffer.line_text(line).to_string();
+        let runs = self.runs_for_line(line);
         let wrap = if self.options.wrap && wrap_width > 1.0 {
             Some(px(wrap_width))
         } else {
@@ -1948,21 +2082,58 @@ impl SourceEditor {
 
     /// Per-byte-styled runs for one logical line. Always covers the whole line so every glyph gets a
     /// colour (gpui keeps the last decoration colour for glyphs past the provided runs).
-    fn runs_for_line(&self, line_range: Range<usize>) -> Vec<TextRun> {
+    ///
+    /// Markdown spans (from the line cache) are applied first and caller-provided [`SourceSpan`]s
+    /// after them, so an explicit decoration wins where the two overlap — the contract
+    /// [`SourceEditor::set_spans`] documents.
+    fn runs_for_line(&self, line: usize) -> Vec<TextRun> {
+        let line_range = self.buffer.line_range(line);
         let line_len = line_range.end.saturating_sub(line_range.start);
-        let mut cuts: Vec<usize> = vec![0, line_len];
+
+        let mut line_spans: Vec<SourceSpan> = Vec::new();
+        if let Some(syntax) = &self.syntax {
+            let spans = self
+                .markdown_cache
+                .borrow_mut()
+                .line_spans(&self.buffer, line, syntax);
+            for span in spans.iter() {
+                let start = span.range.start.min(line_len);
+                let end = span.range.end.min(line_len);
+                if start < end {
+                    line_spans.push(SourceSpan {
+                        range: start..end,
+                        color: span.color,
+                        weight: span.weight,
+                        italic: span.italic,
+                        underline: false,
+                        strikethrough: span.strikethrough,
+                    });
+                }
+            }
+        }
         for span in &self.spans {
             let start =
                 span.range.start.max(line_range.start).min(line_range.end) - line_range.start;
             let end = span.range.end.max(line_range.start).min(line_range.end) - line_range.start;
             if start < end {
-                cuts.push(start);
-                cuts.push(end);
+                let mut relative = span.clone();
+                relative.range = start..end;
+                line_spans.push(relative);
             }
         }
-        if let Some(marked) = &self.marked_range {
-            let start = marked.start.max(line_range.start).min(line_range.end) - line_range.start;
-            let end = marked.end.max(line_range.start).min(line_range.end) - line_range.start;
+        let marked_range = self.marked_range.as_ref().map(|marked| {
+            (
+                marked.start.max(line_range.start).min(line_range.end) - line_range.start,
+                marked.end.max(line_range.start).min(line_range.end) - line_range.start,
+            )
+        });
+
+        let mut cuts: Vec<usize> = vec![0, line_len];
+        for span in &line_spans {
+            cuts.push(span.range.start);
+            cuts.push(span.range.end);
+        }
+        if let Some((start, end)) = marked_range {
             if start < end {
                 cuts.push(start);
                 cuts.push(end);
@@ -1970,19 +2141,19 @@ impl SourceEditor {
         }
         cuts.sort_unstable();
         cuts.dedup();
+
         let mut runs = Vec::with_capacity(cuts.len().saturating_sub(1).max(1));
         for pair in cuts.windows(2) {
             let (start, end) = (pair[0], pair[1]);
             if end <= start {
                 continue;
             }
-            let absolute_start = line_range.start + start;
-            let absolute_end = line_range.start + end;
             let mut run_font = font(self.options.font_family.clone());
             let mut color = self.options.theme.text_color;
             let mut underline = false;
-            for span in &self.spans {
-                if span.range.start <= absolute_start && span.range.end >= absolute_end {
+            let mut strikethrough = false;
+            for span in &line_spans {
+                if span.range.start <= start && span.range.end >= end {
                     if let Some(span_color) = span.color {
                         color = span_color;
                     }
@@ -1995,10 +2166,13 @@ impl SourceEditor {
                     if span.underline {
                         underline = true;
                     }
+                    if span.strikethrough {
+                        strikethrough = true;
+                    }
                 }
             }
-            if let Some(marked) = &self.marked_range {
-                if marked.start <= absolute_start && marked.end >= absolute_end {
+            if let Some((marked_start, marked_end)) = marked_range {
+                if marked_start <= start && marked_end >= end {
                     underline = true;
                 }
             }
@@ -2012,7 +2186,10 @@ impl SourceEditor {
                     thickness: px(1.0),
                     wavy: false,
                 }),
-                strikethrough: None,
+                strikethrough: strikethrough.then_some(StrikethroughStyle {
+                    color: Some(color),
+                    thickness: px(1.0),
+                }),
             });
         }
         runs
@@ -3674,5 +3851,71 @@ mod tests {
         assert_eq!(layout.scroll, 0.0);
         layout.scroll_by(1000.0);
         assert!((layout.scroll - 50.0).abs() < 1e-4);
+    }
+
+    // ── Markdown syntax highlighting ────────────────────────────────────────────────────────
+
+    #[test]
+    fn source_palette_is_enabled_only_for_markdown_surfaces() {
+        assert!(syntax_palette(&SourceEditorOptions::source_markdown("SF Mono")).is_some());
+        assert!(syntax_palette(&SourceEditorOptions::plain_text("Helvetica", 15.0, 1.6)).is_none());
+    }
+
+    #[test]
+    fn markdown_cache_tokenizes_lazily_and_carries_fence_state() {
+        let syntax = SourceSyntax::from_theme(&crate::theme::Theme::default());
+        let mut cache = MarkdownCache::default();
+        let buffer = TextBuffer::new("# Heading\n\n```rust\nlet x: u32 = 7;\n```\nAfter");
+
+        let heading = cache.line_spans(&buffer, 0, &syntax);
+        assert_eq!(cache.lines.len(), 1, "only the requested line is tokenized");
+        assert!(heading
+            .iter()
+            .any(|span| span.weight == Some(FontWeight::BOLD)));
+
+        let code = cache.line_spans(&buffer, 3, &syntax);
+        assert_eq!(cache.lines.len(), 4);
+        assert!(
+            code.iter().any(|span| span.color == Some(syntax.deletion)),
+            "a Rust number is coloured in the fence: {code:?}"
+        );
+        assert_eq!(
+            cache.lines[2].fence_after.as_ref().and_then(|fence| fence.language.as_deref()),
+            Some("rust")
+        );
+        cache.line_spans(&buffer, 4, &syntax);
+        assert_eq!(
+            cache.lines[4].fence_after, None,
+            "the closing line ends the fence"
+        );
+    }
+
+    #[test]
+    fn markdown_cache_invalidates_from_the_edited_line() {
+        let syntax = SourceSyntax::from_theme(&crate::theme::Theme::default());
+        let mut cache = MarkdownCache::default();
+        let buffer = TextBuffer::new("# One\n# Two\n# Three");
+        cache.line_spans(&buffer, 2, &syntax);
+        assert_eq!(cache.lines.len(), 3);
+
+        cache.invalidate_from(1);
+        assert_eq!(cache.lines.len(), 1);
+        cache.line_spans(&buffer, 0, &syntax);
+        assert_eq!(cache.lines.len(), 1, "cached lines before the edit survive");
+    }
+
+    #[test]
+    fn markdown_cache_hash_catches_an_out_of_band_edit() {
+        let syntax = SourceSyntax::from_theme(&crate::theme::Theme::default());
+        let mut cache = MarkdownCache::default();
+        let mut buffer = TextBuffer::new("plain line");
+        assert!(cache.line_spans(&buffer, 0, &syntax).is_empty());
+
+        // Mutate the buffer without telling the cache (the hash check is the safety net).
+        buffer.replace(0..5, "# Heading");
+        let spans = cache.line_spans(&buffer, 0, &syntax);
+        assert!(spans
+            .iter()
+            .any(|span| span.weight == Some(FontWeight::BOLD)));
     }
 }

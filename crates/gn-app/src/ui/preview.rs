@@ -26,8 +26,9 @@
 //! * The text column is capped at [`crate::theme::TextWidth::column`] and inset by [`GUTTER`]
 //!   (= the pane's 28px `--editor-gutter` + the preview body's 2px), so the note's text column is
 //!   identical in the block editor and in the preview.
-//! * No syntax highlighting in fenced code (the original loads highlight.js); the block keeps its
-//!   grey wash, mono face and metrics.
+//! * Fenced code is highlighted by the hand-written tokenizer in [`crate::ui::syntax`] with the
+//!   same YFM/highlight.js palette the original's `@diplodoc/transform` output uses (measured from
+//!   the live reference in light and dark); the block keeps its grey wash, mono face and metrics.
 //! * Images render as placeholders — image loading from the attachment store lands separately.
 //! * Inline `code` / `sup` / `sub` need per-run font sizes, which gpui's shaped text runs do not
 //!   carry. Blocks that contain any of them are laid out as a wrapping row of per-run elements
@@ -51,7 +52,7 @@ use std::sync::OnceLock;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Div, FontStyle, FontWeight, Hsla, IntoElement, SharedString,
-    StrikethroughStyle, StyledText, TextAlign, TextRun, UnderlineStyle, div, px, white,
+    StrikethroughStyle, StyledText, TextAlign, TextRun, UnderlineStyle, div, font, px, white,
 };
 
 use gn_core::block_model::{
@@ -63,6 +64,7 @@ use crate::storage::Store;
 use crate::theme::{self, EditorFont, MONO_FONT, Theme, UI_FONT};
 use crate::ui::glyph::glyph;
 use crate::ui::inline::{self, InlineDoc, LinkKind, Run, resolve_style};
+use crate::ui::syntax::{self, CodeRun};
 
 // ── The column ──────────────────────────────────────────────────────────────────────────────
 
@@ -745,6 +747,7 @@ impl<'a> Preview<'a> {
         let code = markdown::inline_html_to_code_text(&block.html).replace('\t', "  ");
         let size = self.body * CODE_SIZE_FACTOR;
         let line = size * CODE_LINE_FACTOR;
+        let runs = self.code_runs(block.language.as_deref(), &code);
         div()
             .w_full()
             .ml(px(indent))
@@ -759,8 +762,32 @@ impl<'a> Preview<'a> {
             .font_family(self.mono.clone())
             .text_color(self.theme.text_1)
             .whitespace_normal()
-            .child(code)
+            .child(StyledText::new(SharedString::from(code)).with_runs(runs))
             .into_any_element()
+    }
+
+    /// The gpui text runs for a fence's code: the syntax tokenizer's palette mapped onto the
+    /// preview's mono face. The wrapper keeps the code block's geometry; only the run colours and
+    /// the keyword/title weights change (the original's highlight.js theme bolds those classes).
+    fn code_runs(&self, language: Option<&str>, code: &str) -> Vec<TextRun> {
+        let mono = &self.mono;
+        syntax::code_runs(language, code, self.theme)
+            .into_iter()
+            .map(|run: CodeRun| {
+                let mut run_font = font(mono.clone());
+                if run.bold {
+                    run_font.weight = FontWeight::BOLD;
+                }
+                TextRun {
+                    len: run.range.end.saturating_sub(run.range.start),
+                    font: run_font,
+                    color: run.color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }
+            })
+            .collect()
     }
 
     // ── Tables ─────────────────────────────────────────────────────────────────────────────

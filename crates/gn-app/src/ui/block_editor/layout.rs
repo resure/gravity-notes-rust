@@ -35,6 +35,7 @@ use super::table::CellPos;
 use super::BlockEditorOptions;
 use crate::theme::NoteColor;
 use crate::ui::images::ImageSize;
+use crate::ui::syntax;
 use crate::ui::inline::{InlineDoc, Marks};
 
 /// The caret-space ↔ shaped-text mapping of a decorated block. `None` for plain text, where the two
@@ -477,6 +478,42 @@ pub fn inline_runs(
         }
     }
     (SharedString::from(text), runs)
+}
+
+/// The shape-cache `flags` value for a fenced code block: the old constant (10) plus a hash of the
+/// info string, because the token colours now depend on the language — two blocks with identical
+/// text but different languages must not share a cached shaped entry.
+fn code_block_flags(language: Option<&str>) -> u32 {
+    let mut hash: u32 = 0;
+    for byte in language.unwrap_or_default().bytes() {
+        hash = hash.wrapping_mul(31).wrapping_add(byte as u32);
+    }
+    10 ^ (hash << 8)
+}
+
+/// The runs for a fence's text: the syntax tokenizer's palette on the editor's mono face.
+///
+/// The original paints this surface with the CSS Custom Highlight API (`codeHighlight.ts` + the
+/// `::highlight(gn-hl-*)` rules in `editor.css`), which colours only the classes in its `GROUPS`
+/// table and keeps the block's ink for everything else — the tokenizer reproduces that, and the
+/// runs stay in `options.mono_family` with the block's resolved colour as the fallback.
+fn code_block_runs(
+    language: Option<&str>,
+    text: &str,
+    options: &BlockEditorOptions,
+    base: Hsla,
+) -> Vec<TextRun> {
+    syntax::block_editor_code_runs(language, text, options.text_1, base)
+        .into_iter()
+        .map(|run| TextRun {
+            len: run.range.end.saturating_sub(run.range.start),
+            font: gpui::font(options.mono_family.clone()),
+            color: run.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        })
+        .collect()
 }
 
 /// A literal text run with no inline formatting (code blocks, placeholders, markers).
@@ -1278,6 +1315,10 @@ pub fn layout_document(
             BlockType::Code => {
                 let text = input.inline.text();
                 let color = body_color;
+                let language = block
+                    .language
+                    .as_deref()
+                    .filter(|value| !value.is_empty());
                 let key = make_key(
                     ShapeTag::Block,
                     &text,
@@ -1289,10 +1330,10 @@ pub fn layout_document(
                     false,
                     None,
                     None,
-                    10,
+                    code_block_flags(language),
                     color,
                 );
-                let runs = plain_runs(&text, true, options, color);
+                let runs = code_block_runs(language, &text, options, color);
                 let shaped = shape_cached(
                     cache,
                     window,
@@ -1864,6 +1905,7 @@ fn layout_table(
 mod tests {
     use super::*;
     use crate::ui::images::ImageSize;
+use crate::ui::syntax;
 
     fn options() -> BlockEditorOptions {
         BlockEditorOptions::default()
@@ -1968,5 +2010,47 @@ mod tests {
         // Before the decode lands the placeholder size is the fallback.
         let (width, height) = image_box(&image, None, px(700.0));
         assert_eq!((f32::from(width), f32::from(height)), (360.0, 180.0));
+    }
+
+    #[test]
+    fn code_block_runs_cover_the_text_in_the_mono_face() {
+        let options = options();
+        let text = "fn main() { let x: u32 = 7; }";
+        let runs = code_block_runs(Some("rust"), text, &options, options.text_1);
+        let total: usize = runs.iter().map(|run| run.len).sum();
+        assert_eq!(total, text.len(), "runs must cover every byte");
+        assert!(
+            runs.iter()
+                .all(|run| run.font.family == options.mono_family),
+            "token runs stay on the code face"
+        );
+        // The original's editor highlights only its colour groups: a keyword keeps the block ink,
+        // a number gets the string colour.
+        let mut cursor = 0usize;
+        let mut keyword = None;
+        let mut number = None;
+        for run in &runs {
+            let slice = &text[cursor..cursor + run.len];
+            if slice == "fn" {
+                keyword = Some(run.clone());
+            }
+            if slice == "7" {
+                number = Some(run.clone());
+            }
+            cursor += run.len;
+        }
+        assert_eq!(keyword.expect("fn run").color, options.text_1);
+        assert_ne!(number.expect("number run").color, options.text_1);
+    }
+
+    #[test]
+    fn code_block_shape_key_depends_on_the_language() {
+        assert_ne!(
+            code_block_flags(Some("json")),
+            code_block_flags(Some("javascript")),
+            "identical text in two languages must not share a shaped entry"
+        );
+        assert_eq!(code_block_flags(None), 10);
+        assert_eq!(code_block_flags(Some("")), 10);
     }
 }

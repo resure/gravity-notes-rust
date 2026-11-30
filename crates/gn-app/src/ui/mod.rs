@@ -14,6 +14,7 @@ pub mod note_list;
 pub mod panels;
 pub mod panel_resizer;
 pub mod preview;
+pub mod syntax;
 pub mod toolbar;
 pub mod top_bar;
 pub mod workspace_body;
