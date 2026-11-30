@@ -1,0 +1,75 @@
+# Parity report — Gravity Notes: Electron-era React/Tauri → native Rust/gpui
+
+Status: **in progress** (living document; updated as milestones land). Source of truth for the
+original: `../gravity-notes` @ v0.14.0. Reference UI captures: run
+`/tmp/pw/suite.mjs`/`capture.mjs` against the original's Vite dev server at 1100×740@2x
+(`/tmp/web/*.png`); native captures come from `scripts/capture-app.sh` / `scripts/debug-shot.sh`
+(same window size, same demo vault). Core reference tests: the original's vitest suites, ported
+case-for-case (395 gn-core tests).
+
+## Storage & files
+
+| Feature | Original | Native | Evidence |
+| --- | --- | --- | --- |
+| Plain `.md` files in a chosen folder | yes | yes | `gn_core::storage::FileSystemNoteStore` |
+| Nested real folders; id = POSIX rel-path | yes | yes | store + `note_text` port, 21 store tests |
+| `.gravity-notes.json` sidecar (sort, pins, created, icons, appearances, active, trash) | yes | yes | `gn_core::metadata` (lenient parse, reconcile, renames/moves/trash) |
+| Plain-text `.txt` + extensionless files, byte-preserving, type badge, per-workspace "open as Markdown" | yes | yes | store text-file rules + `note_text`; settings honoured in open/preview |
+| `.trash/` soft delete, restore, purge, empty | yes | yes | store + Trash dialog |
+| `Attachments/` (unique names, exact-ref write, list/read/remove) | yes | yes | store + Attachments dialog |
+| Export/import `.md` zip | yes | yes | `gn_core::storage::transfer` (18 tests) + orb menu with native panels |
+| `.gnkeep`, reserved names, `node_modules`/dot-dir skips, write/rename temps | yes | yes | store walk rules + tests |
+| Live folder watcher (external edits) | yes | yes | debounced `watch_folder` + app coalescing/self-echo filter/clean reload |
+| Optimistic concurrency on save | mtime baseline | mtime baseline | `save(base_updated_at)` + conflict banner |
+| iCloud dataless-file handling | yes (skip content, list by name) | only via store mtimes (not ported) | gap: SF_DATALESS detection |
+
+## Chrome & layout (Sol design on Gravity UI)
+
+| Feature | Original | Native | Notes |
+| --- | --- | --- | --- |
+| 40px top bar: panel toggle, centred search, orb, note `⋯` | yes | yes | geometry verified against web capture (search x=348 w=404, orb x=314, actions x=1064) |
+| Folder rail 236 / list 324 / resizable, persisted widths, double-click reset | yes | yes | `panel_resizer` zero-width dividers |
+| Rounded window, traffic lights over a custom title bar | yes | yes | transparent window background |
+| Light/dark/system theme + amber/blue/gray accents | yes | yes | OKLCH→sRGB tokens validated against the original's anti-flash constants |
+| System-theme live sync | yes | yes | window appearance observer |
+| Note list rows 48/64px, pinned first, sort modes, hover `⋯`, snippets | yes | yes | manual measured ellipsis (gpui list quirk) |
+| Folder rail tree, counts, pinned folders, Trash row, context menu | yes | yes | menus implemented |
+| Menus: orb / sort / note / row / rail (floating material, hairlines) | yes | yes | pixel-compared (orb within 1–2 device px) |
+| Dialogs: Settings, Shortcuts, About, Trash, Attachments, Move-to, Icon picker, Workspace switcher | yes | yes | `ui::dialogs`, live-committing settings |
+| Toasts | yes | yes | floating-material toast stack |
+| Backlinks drawer at the pane foot | yes | yes | `ui::panels` (folder-grouped; shown even at 0) |
+| Optional editor toolbar | yes | yes (stub actions) | marks wired to pass-2 editor commands later |
+| Note icons (experimental) + emoji | yes | yes | tile/emoji/glyph in list + title |
+| Keyboard shortcuts (47-row table) | yes | partial | table ported; keymap covers app-level actions; dialog/list navigation refined next |
+| Narrow (≤700px) single-pane push layout + swipe back | yes | **not yet** | gap |
+| Multiple windows (workspace windows, per-note windows) | yes | **not yet** | gap |
+
+## Content: block editor / source / preview
+
+| Feature | Original | Native | Notes |
+| --- | --- | --- | --- |
+| Notion-style block editor writing plain Markdown | yes | pass 1 + 2a in progress | 17 block types rendered; typing/split/merge/lists/todos/indent/move/undo; slash menu + block gutter/menus/drag/selection in pass 2a |
+| Markdown-as-you-type (`#`, lists, todos, quotes, fences, `---`) | yes | yes | pass 1 |
+| Inline marks (bold/italic/underline/strike/code/highlight/sup/sub) | yes | yes (shortcuts; toolbar actions next) | `ui::inline` + editor render |
+| Block/inline colours (Notion palette, `{red}(…)`) | yes | rendered; pickers next | pass 2 |
+| Tables (GFM, alignment, widths/pad round-trip) | yes | rendered; cell editing next | pass 2 |
+| Images: paste/drop, `Attachments/`, zoom lightbox | yes | loading/lightbox in progress | `ui::images` |
+| Wiki links `[[…]]` chips, `[[` suggestions, ⌘-click, backlinks | yes | render + backlinks yes; chips/suggestions editor pass next | |
+| Callouts / cuts / toggles (YFM + Obsidian) | yes | rendered; kind pickers next | |
+| Code blocks + syntax highlighting + language picker + copy | yes | rendered + language caption; highlighting next | |
+| Raw Markdown source mode (⌘⇧;) | CodeMirror | custom gpui editor 14/22.4 mono, IME/selection/undo/list continuation | no syntax highlighting yet |
+| Read-only preview (⌘⇧P), YFM structure | yes | yes | block-kind coverage incl. tables/callouts/code, inline chips verified pixel-wise |
+| Round-trip guard: unrepresentable notes open on source + notice | yes | yes | `is_round_trip_stable` |
+| Markdown clipboard (⌘C as Markdown, ⇧ plain) | yes | pass 1 heuristic; refine pass 2 | |
+| Autosave + conflict resolution (reload/keep/save copy) | yes | yes | verify flush on close; banner |
+| Full-text search ranked with snippets; create-on-Enter | yes | yes | corpus + `search_notes_in_corpus` |
+| Wiki-link suggestion/backlink refresh | yes | backlinks live; suggestions pass 2 | |
+
+## Known platform gaps (deliberate, documented)
+
+- gpui 0.2.2 `TextRun` has no letter-spacing and no per-run font size: Sol's -0.003em/-0.01em
+  tracking and `.875em` inline-code sizing are approximated (chips use a per-run flex row to get
+  exact padding/radius; titles miss ~1–2% advance width). Vendoring gpui to add CoreText kern
+  support is the path to exact tracking.
+- gpui CoreText rasterises weight 600 slightly heavier than the browser; app-wide.
+- No image thumbnails in the Attachments list yet; no syntax highlighting in source/preview code.
