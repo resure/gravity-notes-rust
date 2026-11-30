@@ -95,8 +95,24 @@
 - **Backlinks panel, optional editor toolbar and note-icon rendering wired** (`ui::panels`,
   `ui::toolbar`): the footer now shows real linked-reference counts and expands to the grouped
   source list.
-- **Block editor pass 2a in progress**: slash menu, block hover gutter (plus + drag handle), drag
-  reorder with drop indicator, block type/colour menu, block selection + floating toolbar.
+- **Block editor pass 2a landed**: slash menu (exact fuzzy filter, grouped rows, keyboard nav),
+  block hover gutter (plus + six-dot drag handle), drag reorder with depth-aware accent drop
+  indicator + autoscroll + Escape cancel, three-page block menu (turn-into / colour palette /
+  actions), block selection (click, shift/⌘-click, ⌘A, arrows) with the floating selection toolbar.
+  Verified in the running app from `GN_BLOCK_DEBUG=slash|blockmenu|turn|color|toolbar|hover|drag`
+  captures, plus live synthetic-input checks by the agent. 102 block-editor tests.
+- **Images landed**: attachment bytes load through a two-tier cache (byte tier + lazy decoded
+  `RenderImage` tier), preview renders real pixels inline at intrinsic size with a radius-4 box,
+  click opens a full-window lightbox (scrim, close button, Escape, focus restore). Missing/external
+  refs keep their labelled placeholders. Fixtures: `Attachments/diagram.png` + `Image Tests.md`.
+- **Narrow single-pane layout**: windows at ≤700px get the original's push layout (one pane at full
+  width, mobile top bar with Back · orb · search · ⋯, Escape returns to the list). Verified at
+  560×700 via `GN_WINDOW_SIZE`.
+- **Window/app lifecycle**: ⌘Q quit and ⌘W close flush a dirty buffer synchronously and refuse to
+  close on an unresolved conflict; ⌘M minimises. (Global App-level action listeners — `window.
+  on_action` during construction panics in gpui 0.2.2, which is why the hotfix commit exists.)
+- **Block editor pass 3 in progress**: real attachment images in image blocks, wiki-link chips +
+  `[[` suggestions, ⌘K link editor, table cell editing.
 - **Export/import wired**: orb menu rows now run the real zip transfer (native save/open panels,
   background export/import, corpus + snapshot refresh, toasts).
 - **Text-file Markdown mode** honours Settings › Editor: `.txt`/extensionless notes can open on the

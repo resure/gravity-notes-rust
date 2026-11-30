@@ -48,19 +48,19 @@ case-for-case (395 gn-core tests).
 
 | Feature | Original | Native | Notes |
 | --- | --- | --- | --- |
-| Notion-style block editor writing plain Markdown | yes | pass 1 + 2a in progress | 17 block types rendered; typing/split/merge/lists/todos/indent/move/undo; slash menu + block gutter/menus/drag/selection in pass 2a |
+| Notion-style block editor writing plain Markdown | yes | pass 1 + 2a done, 2b in progress | 17 block types; typing/split/merge/lists/todos/indent/move/undo; slash menu, block gutter, drag reorder, block menu, block selection toolbar all live |
 | Markdown-as-you-type (`#`, lists, todos, quotes, fences, `---`) | yes | yes | pass 1 |
 | Inline marks (bold/italic/underline/strike/code/highlight/sup/sub) | yes | yes (shortcuts; toolbar actions next) | `ui::inline` + editor render |
 | Block/inline colours (Notion palette, `{red}(…)`) | yes | rendered; pickers next | pass 2 |
-| Tables (GFM, alignment, widths/pad round-trip) | yes | rendered; cell editing next | pass 2 |
+| Tables (GFM, alignment, widths/pad round-trip) | yes | rendered everywhere; cell editing in pass 2b | |
 | Images: `Attachments/` display, click-to-zoom lightbox | yes | yes (preview + lightbox; block-editor custom paint next) | `ui::images` + `ui::lightbox`, real pixels verified |
-| Wiki links `[[…]]` chips, `[[` suggestions, ⌘-click, backlinks | yes | render + backlinks yes; chips/suggestions editor pass next | |
+| Wiki links `[[…]]` chips, `[[` suggestions, ⌘-click, backlinks | yes | preview render + backlinks yes; editor chips/suggestions in pass 2b | |
 | Callouts / cuts / toggles (YFM + Obsidian) | yes | rendered; kind pickers next | |
 | Code blocks + syntax highlighting + language picker + copy | yes | rendered + language caption; highlighting next | |
 | Raw Markdown source mode (⌘⇧;) | CodeMirror | custom gpui editor 14/22.4 mono, IME/selection/undo/list continuation | no syntax highlighting yet |
 | Read-only preview (⌘⇧P), YFM structure | yes | yes | block-kind coverage incl. tables/callouts/code, inline chips verified pixel-wise |
 | Round-trip guard: unrepresentable notes open on source + notice | yes | yes | `is_round_trip_stable` |
-| Markdown clipboard (⌘C as Markdown, ⇧ plain) | yes | pass 1 heuristic; refine pass 2 | |
+| Markdown clipboard (⌘C as Markdown, ⇧ plain) | yes | pass 1 heuristic; refine in pass 2b | |
 | Autosave + conflict resolution (reload/keep/save copy) | yes | yes | verify flush on close; banner |
 | Full-text search ranked with snippets; create-on-Enter | yes | yes | corpus + `search_notes_in_corpus` |
 | Wiki-link suggestion/backlink refresh | yes | backlinks live; suggestions pass 2 | |
