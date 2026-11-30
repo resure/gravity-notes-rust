@@ -53,7 +53,7 @@ case-for-case (395 gn-core tests).
 | Inline marks (bold/italic/underline/strike/code/highlight/sup/sub) | yes | yes (shortcuts; toolbar actions next) | `ui::inline` + editor render |
 | Block/inline colours (Notion palette, `{red}(…)`) | yes | rendered; pickers next | pass 2 |
 | Tables (GFM, alignment, widths/pad round-trip) | yes | rendered; cell editing next | pass 2 |
-| Images: paste/drop, `Attachments/`, zoom lightbox | yes | loading/lightbox in progress | `ui::images` |
+| Images: `Attachments/` display, click-to-zoom lightbox | yes | yes (preview + lightbox; block-editor custom paint next) | `ui::images` + `ui::lightbox`, real pixels verified |
 | Wiki links `[[…]]` chips, `[[` suggestions, ⌘-click, backlinks | yes | render + backlinks yes; chips/suggestions editor pass next | |
 | Callouts / cuts / toggles (YFM + Obsidian) | yes | rendered; kind pickers next | |
 | Code blocks + syntax highlighting + language picker + copy | yes | rendered + language caption; highlighting next | |

@@ -2238,6 +2238,12 @@ impl GravityNotes {
             "submitsearch" => self.submit_search(cx),
             "clearsearch" => self.clear_search(cx),
             "save" => self.save_now(cx),
+            "openid" => {
+                let id = arg.to_string();
+                if !id.is_empty() {
+                    self.open_note(id, cx);
+                }
+            }
             "note" => {
                 let index: usize = arg.parse().unwrap_or(0);
                 if let Some(note) = self.visible_notes().get(index) {
