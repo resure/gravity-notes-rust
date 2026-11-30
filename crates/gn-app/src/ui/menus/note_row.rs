@@ -54,7 +54,12 @@ pub fn build(
                 MenuItemData::new("Open in New Window")
                     .icon("new-window")
                     .hint(hint("mod+enter")),
-                todo("Open in New Window lands with multi-window support"),
+                {
+                    let target = id.clone();
+                    action(move |this, _window, cx| {
+                        this.open_note_in_new_window(target.clone(), cx);
+                    })
+                },
             )
             .item(
                 MenuItemData::new(if pinned { "Unpin" } else { "Pin to top" }).icon(if pinned {

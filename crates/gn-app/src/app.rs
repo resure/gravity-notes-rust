@@ -106,6 +106,14 @@ pub enum MobilePane {
     Editor,
 }
 
+/// What a freshly opened window should show. The default request restores the last-used workspace
+/// and its sidecar's open note; an explicit workspace/note is used by "Open in New Window".
+#[derive(Clone, Default)]
+pub struct LaunchRequest {
+    pub workspace: Option<crate::storage::WorkspaceEntry>,
+    pub note: Option<String>,
+}
+
 /// Which popup menu is open, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuKind {
@@ -224,6 +232,8 @@ pub struct GravityNotes {
     pub resizing: Option<PanelResize>,
     /// The narrow layout's active pane (ignored on wide windows).
     pub mobile_pane: MobilePane,
+    /// A note this window should open once its workspace snapshot lands (new-window requests).
+    pending_open_note: Option<String>,
     /// Row under the pointer, for the hover-revealed `⋯` affordances.
     pub hovered_note: Option<String>,
     pub hovered_folder: Option<String>,
@@ -248,6 +258,10 @@ pub struct GravityNotes {
 
 impl GravityNotes {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with(window, cx, LaunchRequest::default())
+    }
+
+    pub fn new_with(window: &mut Window, cx: &mut Context<Self>, launch: LaunchRequest) -> Self {
         let mut persisted = PersistedState::load();
         let prefs = persisted.prefs();
         let system_dark = matches!(
@@ -257,14 +271,21 @@ impl GravityNotes {
         let mode = prefs.theme.resolve(system_dark);
         let accent = prefs.accent.value();
         let theme = Theme::new(mode, accent);
-        let workspaces = load_workspaces();
+        let mut workspaces = load_workspaces();
+        if let Some(requested) = &launch.workspace {
+            match workspaces.iter_mut().find(|entry| entry.id == requested.id) {
+                Some(entry) => *entry = requested.clone(),
+                None => workspaces.push(requested.clone()),
+            }
+        }
         let search_input = Self::make_search_input(&theme, cx);
         let title_input = Self::make_title_input(&theme, prefs.editor_font, cx);
 
-        let last = persisted
-            .prefs
-            .last_active_workspace
-            .clone()
+        let last = launch
+            .workspace
+            .as_ref()
+            .map(|entry| entry.id.clone())
+            .or_else(|| persisted.prefs.last_active_workspace.clone())
             .filter(|id| workspaces.iter().any(|entry| &entry.id == id))
             .or_else(|| workspaces.first().map(|entry| entry.id.clone()));
 
@@ -306,6 +327,7 @@ impl GravityNotes {
             watcher: None,
             _watch_task: None,
             mobile_pane: MobilePane::List,
+            pending_open_note: launch.note.clone(),
             resizing: None,
             hovered_note: None,
             hovered_folder: None,
@@ -546,14 +568,24 @@ impl GravityNotes {
                         active.error = None;
                         this.gate = GateState::Choosing;
                         this.load_corpus(cx);
-                        // Restore the sidecar's open note when nothing is open in this window.
-                        if this.session.is_none() {
+                        // Restore the sidecar's open note when nothing is open in this window, unless
+                        // this window was asked for a specific note.
+                        if this.session.is_none() && this.pending_open_note.is_none() {
                             if let Some(active_id) = this.active.as_ref().and_then(|a| a.metadata.active.clone()) {
                                 if this.active.as_ref().is_some_and(|a| {
                                     a.notes.iter().any(|note| note.id == active_id)
                                 }) {
                                     this.open_note(active_id, cx);
                                 }
+                            }
+                        }
+                        if let Some(note_id) = this.pending_open_note.take() {
+                            if this
+                                .active
+                                .as_ref()
+                                .is_some_and(|a| a.notes.iter().any(|note| note.id == note_id))
+                            {
+                                this.open_note(note_id, cx);
                             }
                         }
                         cx.notify();
@@ -2284,6 +2316,16 @@ impl GravityNotes {
                     self.set_sort_mode(mode, cx);
                 }
             }
+            "newwin" => {
+                let note_id = if arg.is_empty() {
+                    self.session.as_ref().map(|session| session.meta.id.clone())
+                } else {
+                    Some(arg.to_string())
+                };
+                if let Some(note_id) = note_id {
+                    self.open_note_in_new_window(note_id, cx);
+                }
+            }
             "mobile" => {
                 self.mobile_pane = if arg == "editor" {
                     MobilePane::Editor
@@ -2855,5 +2897,43 @@ impl GravityNotes {
                 false
             }
         }
+    }
+}
+
+
+impl GravityNotes {
+    /// Open the given note in a new window (the note row's "Open in New Window").
+    pub fn open_note_in_new_window(&mut self, note_id: String, cx: &mut Context<Self>) {
+        let Some(entry) = self.active.as_ref().map(|active| active.entry.clone()) else {
+            return;
+        };
+        let _ = crate::open_app_window(
+            cx,
+            LaunchRequest {
+                workspace: Some(entry),
+                note: Some(note_id),
+            },
+            false,
+        );
+    }
+
+    /// Open a workspace in a new window (workspace switcher / orb recents).
+    pub fn open_workspace_in_new_window(&mut self, workspace_id: String, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .workspaces
+            .iter()
+            .find(|entry| entry.id == workspace_id)
+            .cloned()
+        else {
+            return;
+        };
+        let _ = crate::open_app_window(
+            cx,
+            LaunchRequest {
+                workspace: Some(entry),
+                note: None,
+            },
+            false,
+        );
     }
 }

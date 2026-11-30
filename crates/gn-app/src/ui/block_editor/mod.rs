@@ -30,12 +30,17 @@
 //! editing, image resize/loading, wiki-link chips and `[[` picker, rich-HTML multiline paste, and
 //! the ⌘K link flow (all listed in `docs/BLOCK_EDITOR_DESIGN.md` staging).
 
+pub mod decorate;
 pub mod document;
+pub mod host;
 pub mod layout;
+pub mod link;
 pub mod menus;
 pub mod overlay;
 pub mod render;
 pub mod styles;
+pub mod table;
+pub mod wiki;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -55,6 +60,7 @@ use gn_core::block_model::{Block, BlockColor, BlockType, DropEdge};
 use self::document::{Cursor, EditorDocument, Mark, Selection};
 
 use self::layout::{ChromeHit, DocLayout, ShapingCache};
+pub use self::host::BlockEditorHost;
 pub use self::render::{paint_document, ChromeState};
 use self::menus::{BlockMenuPage, MenuAnchor};
 
@@ -444,6 +450,8 @@ pub struct BlockEditor {
     /// layout pass so a screenshot can show menus/gutters that need a pointer or a keystroke.
     #[cfg(debug_assertions)]
     debug_applied: bool,
+    /// The workspace data: attachment store, note list for wiki links, host callbacks.
+    host: BlockEditorHost,
     /// The app-wide keystroke interceptor that claims Escape/⌘D while this editor is focused.
     _keystroke_claims: Option<gpui::Subscription>,
 }
@@ -509,6 +517,7 @@ impl BlockEditor {
             block_menu: None,
             toolbar_anchor: None,
             menu_rect_local: None,
+            host: BlockEditorHost::default(),
             #[cfg(debug_assertions)]
             debug_applied: false,
         }
@@ -531,6 +540,24 @@ impl BlockEditor {
     /// The current document blocks (what the app should save).
     pub fn blocks(&self) -> &[Block] {
         self.document.blocks()
+    }
+
+    /// Replace the workspace data (store, note list, wiki-link callback). A no-op when the data is
+    /// unchanged — `ensure_block_editor` calls this on every render.
+    pub fn set_host(&mut self, host: BlockEditorHost, cx: &mut Context<Self>) {
+        if self.host.same_data(&host) {
+            self.host = host;
+            return;
+        }
+        self.host = host;
+        self.shaping.clear();
+        self.layout = None;
+        cx.notify();
+    }
+
+    /// The workspace data this editor holds (tests / the host's diffing).
+    pub fn host(&self) -> &BlockEditorHost {
+        &self.host
     }
 
     /// Update typography/colours (theme or editor-font change).

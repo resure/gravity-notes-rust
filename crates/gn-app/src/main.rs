@@ -26,7 +26,7 @@ use crate::widgets::text_input;
 use crate::app::GravityNotes;
 use crate::assets::Assets;
 
-actions!(gravity_notes, [Quit, About]);
+actions!(gravity_notes, [About]);
 
 fn main() {
     let application = Application::new().with_assets(Assets);
@@ -35,7 +35,6 @@ fn main() {
         theme::init(cx);
 
         cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("backspace", text_input::Backspace, Some("TextInput")),
             KeyBinding::new("delete", text_input::Delete, Some("TextInput")),
             KeyBinding::new("left", text_input::Left, Some("TextInput")),
@@ -83,7 +82,6 @@ fn main() {
             KeyBinding::new("cmd-shift-backspace", actions::TrashNote, None),
             KeyBinding::new("cmd-shift-t", actions::ToggleTheme, None),
         ]);
-        cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         cx.on_action(|_: &About, cx: &mut App| cx.activate(true));
         cx.set_menus(vec![
             Menu {
@@ -91,12 +89,16 @@ fn main() {
                 items: vec![
                     MenuItem::action("About Gravity Notes", About),
                     MenuItem::separator(),
-                    MenuItem::action("Quit Gravity Notes", Quit),
+                    MenuItem::action("Quit Gravity Notes", actions::Quit),
                 ],
             },
             Menu {
                 name: "Window".into(),
-                items: vec![MenuItem::action("Main Window", About)],
+                items: vec![
+                    MenuItem::action("Minimise", actions::MinimizeWindow),
+                    MenuItem::separator(),
+                    MenuItem::action("Close Window", actions::CloseWindow),
+                ],
             },
         ]);
         cx.on_window_closed(|cx| {
@@ -106,32 +108,55 @@ fn main() {
         })
         .detach();
 
-        // `GN_WINDOW_SIZE=560x700` opens at a specific size (screenshot verification of the
-        // narrow single-pane layout without synthetic resize events).
-        let mut window_width = 1100.0f32;
-        let mut window_height = 740.0f32;
-        if let Ok(spec) = std::env::var("GN_WINDOW_SIZE") {
-            if let Some((width, height)) = spec.split_once('x') {
-                window_width = width.trim().parse().unwrap_or(window_width);
-                window_height = height.trim().parse().unwrap_or(window_height);
-            }
+        open_app_window(cx, crate::app::LaunchRequest::default(), true);
+        cx.activate(true);
+    });
+}
+
+/// Open one app window. `launch` selects the workspace (and optionally a note) the window restores;
+/// the default request restores the last-used workspace. Every window owns a full `GravityNotes`
+/// view, its own store handles, watcher and editors — the same model as the original's multi-window
+/// support.
+pub fn open_app_window(
+    cx: &mut App,
+    launch: crate::app::LaunchRequest,
+    first_window: bool,
+) -> gpui::WindowHandle<GravityNotes> {
+    // `GN_WINDOW_SIZE=560x700` opens at a specific size (screenshot verification of the narrow
+    // single-pane layout without synthetic resize events).
+    let mut window_width = 1100.0f32;
+    let mut window_height = 740.0f32;
+    if let Ok(spec) = std::env::var("GN_WINDOW_SIZE") {
+        if let Some((width, height)) = spec.split_once('x') {
+            window_width = width.trim().parse().unwrap_or(window_width);
+            window_height = height.trim().parse().unwrap_or(window_height);
         }
-        let bounds = Bounds::centered(None, size(px(window_width), px(window_height)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(300.0), px(380.0))),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Gravity Notes".into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
-        cx.open_window(options, |window, cx| {
+    }
+    // Cascade extra windows so a new one never hides the window it came from.
+    let cascade = if first_window {
+        0.0
+    } else {
+        (cx.windows().len() as f32) * 26.0
+    };
+    let mut bounds = Bounds::centered(None, size(px(window_width), px(window_height)), cx);
+    bounds.origin.x += px(cascade);
+    bounds.origin.y += px(cascade);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(300.0), px(380.0))),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("Gravity Notes".into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let handle = cx
+        .open_window(options, move |window, cx| {
             window.set_window_title("Gravity Notes");
             window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-            let view = cx.new(|cx| GravityNotes::new(window, cx));
+            let view = cx.new(|cx| GravityNotes::new_with(window, cx, launch));
             {
                 let view = view.downgrade();
                 let close_guard = view.clone();
@@ -170,11 +195,12 @@ fn main() {
                     }
                 });
             }
-            // Debug harness: `GN_DEBUG=cmd,cmd,…` drives the UI from the CLI so screenshots and
+            // Debug harness (only the first window replays the script): `GN_DEBUG=cmd,cmd,…` drives the UI from the CLI so screenshots and
             // behaviour can be verified without synthetic input events (which macOS blocks for
             // unattended sessions). Compiled only in debug builds.
             #[cfg(debug_assertions)]
-            if let Ok(script) = std::env::var("GN_DEBUG") {
+            if first_window {
+                if let Ok(script) = std::env::var("GN_DEBUG") {
                 let this = view.downgrade();
                 cx.spawn(async move |cx: &mut gpui::AsyncApp| {
                     let timer = cx
@@ -194,10 +220,10 @@ fn main() {
                     }
                 })
                 .detach();
+                }
             }
             view
         })
         .expect("failed to open the Gravity Notes window");
-        cx.activate(true);
-    });
+    handle
 }
