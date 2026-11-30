@@ -282,6 +282,16 @@ fn narrow_bar(
         .w(px(26.0))
         .h(px(26.0))
         .rounded(px(tokens::R_SM))
+        .when(editor_pane, |this| {
+            this.cursor_pointer()
+                .hover({
+                    let hover = t.bg_hover;
+                    move |this| this.bg(hover)
+                })
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.toggle_menu(crate::app::MenuKind::NoteActions, cx)
+                }))
+        })
         .child(glyph("dots", 16.0, t.text_2));
     let _ = search_width;
     div()

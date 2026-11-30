@@ -33,7 +33,7 @@ pub fn render(
         } else {
             editor.into_any_element()
         };
-        return div()
+        let mut body = div()
             .flex_1()
             .min_h_0()
             .flex()
@@ -41,6 +41,28 @@ pub fn render(
             .relative()
             .overflow_hidden()
             .child(pane);
+        if state.mobile_rail_open {
+            let drawer_width = state.rail_width.min(viewport_width * 0.82);
+            let scrim = div()
+                .id("mobile-rail-scrim")
+                .absolute()
+                .inset_0()
+                .bg(gpui::hsla(0.0, 0.0, 0.0, 0.28))
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.mobile_rail_open = false;
+                    cx.notify();
+                }));
+            let drawer = div()
+                .id("mobile-rail-drawer")
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(gpui::px(drawer_width))
+                .child(folder_rail::render(state, drawer_width, cx));
+            body = body.child(scrim).child(drawer);
+        }
+        return body;
     }
     let mut body = div()
         .flex_1()

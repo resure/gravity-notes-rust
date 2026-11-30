@@ -238,6 +238,8 @@ pub struct GravityNotes {
     pub resizing: Option<PanelResize>,
     /// The narrow layout's active pane (ignored on wide windows).
     pub mobile_pane: MobilePane,
+    /// The narrow layout's folder drawer (the rail is an overlay there, like the original's phone UI).
+    pub mobile_rail_open: bool,
     /// Inline rename in the note list: the note being renamed, and the field's entity.
     pub renaming_note: Option<String>,
     /// Inline editing in the folder rail (rename a folder or name a new subfolder).
@@ -342,6 +344,7 @@ impl GravityNotes {
             watcher: None,
             _watch_task: None,
             mobile_pane: MobilePane::List,
+            mobile_rail_open: false,
             pending_open_note: launch.note.clone(),
             resizing: None,
             hovered_note: None,
@@ -933,6 +936,7 @@ impl GravityNotes {
     }
 
     pub fn select_folder(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
+        self.mobile_rail_open = false;
         self.selected_folder = folder;
         self.persist_ui();
         cx.notify();
@@ -2028,6 +2032,11 @@ impl GravityNotes {
 
     /// The Esc ladder: close overlays → clear search → step back to the list → nothing.
     pub fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mobile_rail_open {
+            self.mobile_rail_open = false;
+            cx.notify();
+            return;
+        }
         if self.open_menu.is_some() || self.open_dialog.is_some() {
             self.close_overlays(cx);
             return;
@@ -2388,6 +2397,10 @@ impl GravityNotes {
             }
             "sidebar" => self.toggle_sidebar(cx),
             "rail" => self.toggle_rail(cx),
+            "drawer" => {
+                self.mobile_rail_open = !self.mobile_rail_open;
+                cx.notify();
+            }
             "font" => {
                 if let Some(font) = EditorFont::parse(arg) {
                     self.set_editor_font(font, cx);

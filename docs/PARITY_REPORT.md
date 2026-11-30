@@ -41,7 +41,7 @@ case-for-case (395 gn-core tests).
 | Optional editor toolbar | yes | yes | marks, undo/redo, block-type picker and ⌘K links run real editor commands; the style/colour dropdowns still point at the gutter menu |
 | Note icons (experimental) + emoji | yes | yes | tile/emoji/glyph in list + title |
 | Keyboard shortcuts (47-row table) | yes | partial | table ported; keymap covers app-level actions; dialog/list navigation refined next |
-| Narrow (≤700px) single-pane push layout, mobile top bar with Back | yes | yes (swipe-back gesture not ported) | `MobilePane` + narrow branches in top_bar/workspace_body; verified at 560×700 |
+| Narrow (≤700px) single-pane push layout, mobile top bar with Back, folder drawer | yes | yes (swipe-back gesture not ported) | `MobilePane` + narrow branches; rail drawer over the list with scrim; ⋯ opens the note actions in the editor pane; verified at 560×700 |
 | Multiple windows (per-note "Open in New Window", workspace windows) | yes | yes (note-row menu + workspace windows; cascade placement) | verified: second window opens the requested note in its own view |
 
 ## Content: block editor / source / preview
