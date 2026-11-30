@@ -56,8 +56,8 @@ case-for-case (395 gn-core tests).
 | Images: `Attachments/` display, paste/drop/pick, click-to-zoom lightbox | yes | yes (paste-from-clipboard and Finder-drop paths code-verified, not CLI-capturable) | `ui::images` + `ui::lightbox`; editor paints real pixels, hover controls for expand/alt/replace |
 | Wiki links `[[…]]` chips, `[[` suggestions, follow, backlinks | yes | yes | chips hide brackets/alias while the caret is outside, ranked `[[` picker with create row, first click/⌘↵ follows (creates missing notes); link-tip popup not ported |
 | Callouts / cuts / toggles (YFM + Obsidian) | yes | rendered; kind pickers next | |
-| Code blocks + syntax highlighting + language picker + copy | yes | rendered + language caption; syntax highlighting not ported | gap |
-| Raw Markdown source mode (⌘⇧;) | CodeMirror | custom gpui editor 14/22.4 mono, IME/selection/undo/list continuation | no syntax highlighting yet |
+| Code blocks + syntax highlighting + language picker + copy | yes | rendered + language caption + hljs-style token colours for the common languages | language picker/copy next; tokenizer is hand-written, so exotic languages fall back to plain text |
+| Raw Markdown source mode (⌘⇧;) | CodeMirror | custom gpui editor 14/22.4 mono, IME/selection/undo/list continuation, Markdown syntax highlighting in the original's palette | native screenshots pending a locked session; unit tests cover tokenization |
 | Read-only preview (⌘⇧P), YFM structure | yes | yes | block-kind coverage incl. tables/callouts/code, inline chips verified pixel-wise |
 | Round-trip guard: unrepresentable notes open on source + notice | yes | yes | `is_round_trip_stable` |
 | Markdown clipboard (⌘C as Markdown, ⇧ plain) | yes | pass 1 heuristic; refine in pass 2b | |
@@ -72,8 +72,9 @@ case-for-case (395 gn-core tests).
   exact padding/radius; titles miss ~1–2% advance width). Vendoring gpui to add CoreText kern
   support is the path to exact tracking.
 - gpui CoreText rasterises weight 600 slightly heavier than the browser; app-wide.
-- Syntax highlighting (highlight.js in the original) is not ported for fenced code in the editor,
-  preview or source mode.
+- Syntax highlighting covers the common languages with a hand-written tokenizer (JSON/JS/TS, Rust,
+  Python, SQL, HTML/XML, CSS, Bash, Markdown) rather than highlight.js's full grammar set; exotic
+  languages render as plain text.
 - Wiki-link tip popup (Open / Edit text / Change note / Unlink) and URL-link alias editing are not
   ported; re-point by editing the brackets or through ⌘K. Link style isn't decorated inside table
   cells yet.

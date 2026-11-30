@@ -296,15 +296,16 @@ impl ToolbarState {
 pub enum ToolbarAction {
     Undo,
     Redo,
-    /// Open the text-style menu (items: [`text_style_types`]). TODO pass 2.
+    /// Open the text-style menu (items: [`text_style_types`]); the gutter menu currently owns the
+    /// concrete turn-into UI, so this is a no-op toast.
     OpenTextStyleMenu,
-    /// Toggle one inline mark on the selection. TODO pass 2 (⌘-shortcuts already exist).
+    /// Toggle one inline mark on the selection (runs the same command as the ⌘-shortcuts).
     ToggleMark(ToolbarMark),
-    /// Open the block-editor colour palette. TODO pass 2.
+    /// Open the block-editor colour palette (the gutter menu owns the swatches for now).
     OpenColorPalette,
-    /// Open the link picker (⌘K). TODO pass 2.
+    /// Open the ⌘K link card for the selection / caret.
     Link,
-    /// Turn the selection (or the caret's block) into this block type. TODO pass 2.
+    /// Turn the selection (or the caret's block) into this block type.
     SetBlockType(BlockType),
 }
 
@@ -617,11 +618,8 @@ fn block_type_element_id(block_type: BlockType) -> &'static str {
 impl GravityNotes {
     /// Handle a toolbar press.
     ///
-    /// TODO(block-editor pass 2): map the actions onto the editor's commands —
-    /// `ToolbarAction::Undo/Redo` → `EditorHandle::undo/redo`, `ToggleMark` → `format`,
-    /// `SetBlockType`/`TextStyleMenu` → `setBlockType`, `OpenColorPalette` → `color`, `Link` →
-    /// the ⌘K flow. Until that API exists, acknowledge the press with a toast so a click on the
-    /// visible toolbar does not read as broken.
+    /// Undo/redo, marks, turn-into and the link card dispatch to the block editor's public command
+    /// surface; the style/colour dropdowns still defer to the gutter menu (they toast).
     pub fn toolbar_action(
         &mut self,
         action: ToolbarAction,
