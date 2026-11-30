@@ -61,8 +61,8 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> AnyElemen
             pane = pane.child(toolbar::render(
                 &theme,
                 toolbar_state,
-                cx.listener(|this, action: &toolbar::ToolbarAction, _window, cx| {
-                    this.toolbar_action(*action, cx)
+                cx.listener(|this, action: &toolbar::ToolbarAction, window, cx| {
+                    this.toolbar_action(*action, window, cx)
                 }),
             ));
         }

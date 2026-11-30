@@ -38,7 +38,7 @@ case-for-case (395 gn-core tests).
 | Dialogs: Settings, Shortcuts, About, Trash, Attachments, Move-to, Icon picker, Workspace switcher | yes | yes | `ui::dialogs`, live-committing settings; attachment manager rows show real cover-cropped thumbnails that open the lightbox |
 | Toasts | yes | yes | floating-material toast stack |
 | Backlinks drawer at the pane foot | yes | yes | `ui::panels` (folder-grouped; shown even at 0) |
-| Optional editor toolbar | yes | yes (stub actions) | marks wired to pass-2 editor commands later |
+| Optional editor toolbar | yes | yes | marks, undo/redo, block-type picker and ⌘K links run real editor commands; the style/colour dropdowns still point at the gutter menu |
 | Note icons (experimental) + emoji | yes | yes | tile/emoji/glyph in list + title |
 | Keyboard shortcuts (47-row table) | yes | partial | table ported; keymap covers app-level actions; dialog/list navigation refined next |
 | Narrow (≤700px) single-pane push layout, mobile top bar with Back | yes | yes (swipe-back gesture not ported) | `MobilePane` + narrow branches in top_bar/workspace_body; verified at 560×700 |
@@ -52,11 +52,11 @@ case-for-case (395 gn-core tests).
 | Markdown-as-you-type (`#`, lists, todos, quotes, fences, `---`) | yes | yes | pass 1 |
 | Inline marks (bold/italic/underline/strike/code/highlight/sup/sub) | yes | yes (shortcuts; toolbar actions next) | `ui::inline` + editor render |
 | Block/inline colours (Notion palette, `{red}(…)`) | yes | rendered; pickers next | pass 2 |
-| Tables (GFM, alignment, widths/pad round-trip) | yes | rendered everywhere; cell editing in pass 2b | |
-| Images: `Attachments/` display, click-to-zoom lightbox | yes | yes (preview + lightbox; block-editor custom paint next) | `ui::images` + `ui::lightbox`, real pixels verified |
-| Wiki links `[[…]]` chips, `[[` suggestions, ⌘-click, backlinks | yes | preview render + backlinks yes; editor chips/suggestions in pass 2b | |
+| Tables (GFM, alignment, widths/pad round-trip) | yes | yes | cell caret editing, Tab/Shift-Tab/Enter navigation, insert row/column, hover toolbar; no multi-cell selection/resize |
+| Images: `Attachments/` display, paste/drop/pick, click-to-zoom lightbox | yes | yes (paste-from-clipboard and Finder-drop paths code-verified, not CLI-capturable) | `ui::images` + `ui::lightbox`; editor paints real pixels, hover controls for expand/alt/replace |
+| Wiki links `[[…]]` chips, `[[` suggestions, follow, backlinks | yes | yes | chips hide brackets/alias while the caret is outside, ranked `[[` picker with create row, first click/⌘↵ follows (creates missing notes); link-tip popup not ported |
 | Callouts / cuts / toggles (YFM + Obsidian) | yes | rendered; kind pickers next | |
-| Code blocks + syntax highlighting + language picker + copy | yes | rendered + language caption; highlighting next | |
+| Code blocks + syntax highlighting + language picker + copy | yes | rendered + language caption; syntax highlighting not ported | gap |
 | Raw Markdown source mode (⌘⇧;) | CodeMirror | custom gpui editor 14/22.4 mono, IME/selection/undo/list continuation | no syntax highlighting yet |
 | Read-only preview (⌘⇧P), YFM structure | yes | yes | block-kind coverage incl. tables/callouts/code, inline chips verified pixel-wise |
 | Round-trip guard: unrepresentable notes open on source + notice | yes | yes | `is_round_trip_stable` |
@@ -72,4 +72,14 @@ case-for-case (395 gn-core tests).
   exact padding/radius; titles miss ~1–2% advance width). Vendoring gpui to add CoreText kern
   support is the path to exact tracking.
 - gpui CoreText rasterises weight 600 slightly heavier than the browser; app-wide.
-- No image thumbnails in the Attachments list yet; no syntax highlighting in source/preview code.
+- Syntax highlighting (highlight.js in the original) is not ported for fenced code in the editor,
+  preview or source mode.
+- Wiki-link tip popup (Open / Edit text / Change note / Unlink) and URL-link alias editing are not
+  ported; re-point by editing the brackets or through ⌘K. Link style isn't decorated inside table
+  cells yet.
+- Tables: single-line cell editing (no multi-cell selection/paste, no column resize).
+- Block editor IME: Latin/Cyrillic input works; CJK composition cannot start yet (documented in the
+  block-editor module: switch typing to the insertText path once every global chord is scoped).
+- Mobile: narrow single-pane layout works, but the rail drawer and swipe-back gesture are not ported.
+- macOS menu bar is minimal (About placeholder, Quit, Window minimise/close); the original's default
+  Tauri menus (Edit/View/Window) are not reproduced.

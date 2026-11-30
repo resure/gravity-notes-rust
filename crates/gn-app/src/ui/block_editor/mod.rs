@@ -88,7 +88,7 @@ use gpui::{
 
 use gn_core::block_model::{Block, BlockColor, BlockType, DropEdge};
 
-use self::document::{Cursor, EditorDocument, Mark, Selection};
+use self::document::{Cursor, EditorDocument, Selection};
 use self::table::{CellPos, TableShape};
 use self::wiki::WikiSuggestItem;
 
@@ -98,6 +98,7 @@ use crate::ui::images::ImageSize;
 use crate::widgets::text_input::{InputStyle, TextInput};
 
 pub use self::host::BlockEditorHost;
+pub use self::document::Mark;
 pub use self::render::{paint_document, ChromeState};
 use self::menus::{BlockMenuPage, MenuAnchor};
 
@@ -4513,5 +4514,39 @@ impl Element for DocumentElement {
             focused_cell,
         };
         paint_document(&layout, &options, &chrome, bounds.origin, window, cx);
+    }
+}
+
+
+impl BlockEditor {
+    // ── Command surface for the app's editor toolbar ───────────────────────────────────────────
+    // The keyboard handlers above are the primary path; these mirror them for chrome that lives
+    // outside the editor (the optional toolbar), keeping one implementation per command.
+
+    /// Toggle an inline mark on the current selection.
+    pub fn toggle_mark_command(&mut self, mark: Mark, cx: &mut Context<Self>) {
+        self.document.toggle_mark(mark);
+        self.after_edit(cx);
+    }
+
+    /// Turn the caret's block (or the selection's blocks) into `block_type`.
+    pub fn set_block_type_command(&mut self, block_type: gn_core::block_model::BlockType, cx: &mut Context<Self>) {
+        self.document.set_block_type(block_type);
+        self.after_edit(cx);
+    }
+
+    pub fn undo_command(&mut self, cx: &mut Context<Self>) {
+        self.document.undo();
+        self.after_edit(cx);
+    }
+
+    pub fn redo_command(&mut self, cx: &mut Context<Self>) {
+        self.document.redo();
+        self.after_edit(cx);
+    }
+
+    /// Open the ⌘K link card for the selection / caret (the toolbar's link button).
+    pub fn open_link_card_command(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.open_link_editor(window, cx)
     }
 }

@@ -622,19 +622,58 @@ impl GravityNotes {
     /// `SetBlockType`/`TextStyleMenu` → `setBlockType`, `OpenColorPalette` → `color`, `Link` →
     /// the ⌘K flow. Until that API exists, acknowledge the press with a toast so a click on the
     /// visible toolbar does not read as broken.
-    pub fn toolbar_action(&mut self, action: ToolbarAction, cx: &mut Context<Self>) {
-        let command = match action {
-            ToolbarAction::Undo | ToolbarAction::Redo => "undo/redo",
-            ToolbarAction::OpenTextStyleMenu => "text styles",
-            ToolbarAction::ToggleMark(mark) => mark.label(),
-            ToolbarAction::OpenColorPalette => "text colour",
-            ToolbarAction::Link => "links",
-            ToolbarAction::SetBlockType(block_type) => block_type_label(block_type),
+    pub fn toolbar_action(
+        &mut self,
+        action: ToolbarAction,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::block_editor::Mark;
+        let Some(editor) = self.block_editor.clone() else {
+            return;
         };
-        self.toast(
-            format!("Editor toolbar: {command} lands with the block editor command pass."),
-            cx,
-        );
+        match action {
+            ToolbarAction::Undo => {
+                let _ = editor.update(cx, |editor, cx| editor.undo_command(cx));
+            }
+            ToolbarAction::Redo => {
+                let _ = editor.update(cx, |editor, cx| editor.redo_command(cx));
+            }
+            ToolbarAction::ToggleMark(mark) => {
+                let mapped = match mark {
+                    ToolbarMark::Bold => Some(Mark::Bold),
+                    ToolbarMark::Italic => Some(Mark::Italic),
+                    ToolbarMark::Underline => Some(Mark::Underline),
+                    ToolbarMark::Strike => Some(Mark::Strike),
+                    ToolbarMark::Highlight => Some(Mark::Highlight),
+                    ToolbarMark::Code => Some(Mark::Code),
+                };
+                if let Some(mark) = mapped {
+                    let _ = editor.update(cx, |editor, cx| editor.toggle_mark_command(mark, cx));
+                }
+            }
+            ToolbarAction::Link => {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.open_link_card_command(window, cx);
+                });
+            }
+            ToolbarAction::SetBlockType(block_type) => {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.set_block_type_command(block_type, cx)
+                });
+            }
+            ToolbarAction::OpenTextStyleMenu | ToolbarAction::OpenColorPalette => {
+                self.toast(
+                    "Use the block gutter menu for styles and colours for now.",
+                    cx,
+                );
+            }
+        }
+        // Pressing the toolbar must not steal the caret from the editor.
+        if action != ToolbarAction::Link {
+            let focus = gpui::Focusable::focus_handle(&*editor.read(cx), cx);
+            window.focus(&focus);
+        }
     }
 }
 
