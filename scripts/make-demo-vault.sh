@@ -39,6 +39,8 @@ CREATE INDEX idx_orders_cust_status ON orders (customer_id, status);
 EOF
 cat > "Work/Weekly Review.md" <<'EOF'
 Week of 2025-06-16. Solid week overall. Shipped the storage refactor, caught up on reviews, and finally cleared the inbox. Next week: finish the settings migration and start the search ranking work.
+
+Notes: [[Welcome to Gravity Notes]] and [[Recipes/Weeknight Ramen]].
 EOF
 cat > "Recipes/Weeknight Ramen.md" <<'EOF'
 This is what I make when I want ramen but don't want to think.
@@ -85,12 +87,50 @@ Dumping ground. Sort this out later.
 - Try `EXPLAIN (FORMAT JSON)` for the dashboard query.
 - Look into pg_stat_statements for the api-trending endpoint.
 - The travel folder naming is inconsistent — fix next weekend.
+- Read [[Welcome to Gravity Notes]] first.
 EOF
 cat > "Ideas/Blog Post Drafts.md" <<'EOF'
 Where posts go to marinate. Most never leave.
 
 - "Notes are just files" — the case for plain Markdown in 2025.
 - "The database is a folder" — local-first without a sync daemon.
+EOF
+cat > "Welcome to Gravity Notes.md" <<'EOF'
+Welcome — this note shows the block editor writing plain Markdown.
+
+# What this is
+
+Notes are ordinary `.md` files in a folder you own. Everything here round-trips exactly: edit it,
+reopen it, or open the same file in another tool.
+
+## Blocks
+
+- Headings, paragraphs, quotes and dividers
+- Lists that nest with Tab, and to-dos you can tick
+- Code, tables and images
+
+> The app does little, on purpose. There is one box: type.
+
+1. Type to search or create.
+2. Press Enter to open the nearest note.
+3. Press Esc to step back.
+
+- [x] A finished task
+- [ ] A task still to do
+
+```rust
+fn main() {
+    println!("hello from a fenced code block");
+}
+```
+
+| Tool | Faithful | Notes |
+| --- | --- | --- |
+| Block editor | yes | round-trips |
+| Source mode | yes | ⌘⇧; |
+| Preview | yes | ⌘⇧P |
+
+See [[SQL Performance Notes]] for the search-corpus example, and [[Work/Weekly Review]].
 EOF
 cat > ".gravity-notes.json" <<'EOF'
 {
@@ -104,10 +144,11 @@ cat > ".gravity-notes.json" <<'EOF'
   },
   "icons": {},
   "appearances": {},
-  "active": "Learning/SQL Performance Notes.md",
+  "active": "Welcome to Gravity Notes.md",
   "trashed": []
 }
 EOF
+touch "Welcome to Gravity Notes.md"
 t=202511301200
 for f in "Learning/SQL Performance Notes.md" "Travel/Japan 2025/Tokyo Notes.md" "Travel/Travel Hacks.md" "Home/Grocery Staples.md" "Work/Projects/Gravity Notes/Roadmap.md" "Inbox.md" "Ideas/Blog Post Drafts.md"; do
   touch -t $t "$f"; t=$((t-45))

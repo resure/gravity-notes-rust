@@ -61,6 +61,8 @@ pub struct NoteSession {
     pub mode: EditorMode,
     /// mtime the save baseline was taken at (optimistic concurrency).
     pub base_updated_at: i64,
+    /// The note opened on the source surface because the block model can't represent it.
+    pub forced_source: bool,
     /// Set when a save was refused because the file changed underneath us; autosave pauses.
     pub conflict: Option<ConflictKind>,
 }
@@ -569,22 +571,28 @@ impl GravityNotes {
                     Ok(note) => {
                         // A note whose Markdown the block model cannot represent exactly opens on
                         // the source surface — the file is never rewritten to fit the editor.
-                        let mode = if gn_core::note_text::is_markdown_file(&note.meta.id) {
-                            let blocks = gn_core::markdown::markdown_to_blocks(&note.content);
-                            if gn_core::markdown::is_round_trip_stable(&note.content, &blocks) {
-                                EditorMode::Blocks
+                        let (mode, forced_source) =
+                            if gn_core::note_text::is_markdown_file(&note.meta.id) {
+                                let blocks =
+                                    gn_core::markdown::markdown_to_blocks(&note.content);
+                                if gn_core::markdown::is_round_trip_stable(
+                                    &note.content,
+                                    &blocks,
+                                ) {
+                                    (EditorMode::Blocks, false)
+                                } else {
+                                    (EditorMode::Source, true)
+                                }
                             } else {
-                                EditorMode::Source
-                            }
-                        } else {
-                            EditorMode::Source
-                        };
+                                (EditorMode::Source, false)
+                            };
                         this.session = Some(NoteSession {
                             meta: note.meta.clone(),
                             content: note.content,
                             loaded: true,
                             dirty: false,
                             mode,
+                            forced_source,
                             base_updated_at: note.meta.updated_at.unwrap_or(0),
                             conflict: None,
                         });

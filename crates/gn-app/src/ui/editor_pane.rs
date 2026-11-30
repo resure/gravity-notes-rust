@@ -11,6 +11,8 @@ use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px};
 use crate::app::{ConflictKind, EditorMode, GravityNotes};
 use crate::theme::{self as tokens, Theme};
 use crate::ui::glyph::glyph;
+use crate::ui::panels;
+use crate::ui::toolbar;
 use crate::widgets::button::{ButtonSize, ButtonVariant, button, button_label};
 
 pub const EDITOR_GUTTER: f32 = 28.0;
@@ -45,8 +47,42 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> AnyElemen
         if let Some(max) = state.text_width().column() {
             title_column = title_column.max_w(px(max));
         }
+        pane = pane.child(title_column.child(title_row(state, cx)));
+        if state.prefs.show_toolbar && mode == EditorMode::Blocks {
+            let toolbar_state = state
+                .block_editor
+                .as_ref()
+                .map(|editor| {
+                    toolbar::ToolbarState::from_block_editor(
+                        editor.read(cx),
+                        state.text_width().column(),
+                    )
+                })
+                .unwrap_or_else(|| toolbar::ToolbarState::unfocused(state.text_width().column()));
+            pane = pane.child(toolbar::render(
+                &theme,
+                toolbar_state,
+                cx.listener(|this, action: &toolbar::ToolbarAction, _window, cx| {
+                    this.toolbar_action(*action, cx)
+                }),
+            ));
+        }
+        if session.forced_source {
+            pane = pane.child(
+                div()
+                    .flex_none()
+                    .pt(px(8.0))
+                    .px(px(EDITOR_GUTTER))
+                    .text_size(px(tokens::FS_PREVIEW))
+                    .line_height(px(16.8))
+                    .text_color(theme.text_3)
+                    .child(
+                        "This note contains Markdown the block editor can\u{2019}t represent \u{2014} \
+                         editing as source, so nothing else in the file is rewritten.",
+                    ),
+            );
+        }
         pane = pane
-            .child(title_column.child(title_row(state, cx)))
             .when_some(conflict.clone(), |this, kind| {
                 this.child(conflict_banner(&theme, &kind, cx))
             })
@@ -57,7 +93,8 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> AnyElemen
                     .flex_1()
                     .min_h_0()
                     .child(editor),
-            );
+            )
+            .child(backlinks_panel(state, &theme, cx));
     } else {
         let column = state.text_width().column();
         let mut column_div = div().flex().flex_col().w_full().mx_auto();
@@ -78,7 +115,7 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> AnyElemen
                 this.child(conflict_banner(&theme, &kind, cx))
             })
             .child(preview)
-            .child(backlinks_footer(&theme));
+            .child(backlinks_panel(state, &theme, cx));
         pane = pane.child(
             div()
                 .id("editor-scroll")
@@ -128,6 +165,38 @@ fn preview_badge(theme: &Theme) -> impl IntoElement {
         .child("Preview")
 }
 
+/// The backlinks footer/panel under the note body.
+fn backlinks_panel(
+    state: &GravityNotes,
+    theme: &Theme,
+    cx: &mut Context<GravityNotes>,
+) -> impl IntoElement {
+    let backlinks = match (&state.active, &state.corpus, &state.session) {
+        (Some(active), Some(corpus), Some(session)) => {
+            panels::backlinks_for(&active.notes, &corpus.content, &session.meta.id)
+        }
+        _ => Vec::new(),
+    };
+    let highlight = state
+        .session
+        .as_ref()
+        .map(|session| session.meta.title.clone())
+        .unwrap_or_default();
+    let weak = cx.entity().downgrade();
+    let row_theme = theme.clone();
+    let _ = row_theme;
+    panels::render(
+        theme,
+        &backlinks,
+        panels::is_expanded(cx),
+        &highlight,
+        cx.listener(|_, _: &gpui::ClickEvent, _, cx| panels::toggle_expanded(cx)),
+        move |id: &String, _window, cx: &mut gpui::App| {
+            let _ = weak.update(cx, |this, cx| this.open_note(id.clone(), cx));
+        },
+    )
+}
+
 /// The editable note title (a borderless heading-styled input that renames the file on blur).
 fn title_row(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl IntoElement {
     let _ = cx;
@@ -139,6 +208,20 @@ fn title_row(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl IntoE
         .pt(px(30.0))
         .pb(px(4.0))
         .px(px(EDITOR_GUTTER))
+        .when(state.prefs.show_note_icons, |this| {
+            let icon = state
+                .active
+                .as_ref()
+                .zip(state.session.as_ref())
+                .and_then(|(active, session)| {
+                    active.metadata.icons.get(&session.meta.id).cloned()
+                });
+            this.child(panels::note_icon(
+                &state.theme,
+                icon.as_deref(),
+                panels::NOTE_ICON_TITLE_SIZE,
+            ))
+        })
         .child(
             div()
                 .flex()

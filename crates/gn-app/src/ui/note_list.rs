@@ -3,7 +3,7 @@
 //!
 //! Ported from `NoteList.css` / `NoteList.tsx`.
 
-use gpui::{Context, IntoElement, div, prelude::*, px, uniform_list};
+use gpui::{Context, IntoElement, SharedString, TextRun, Window, div, prelude::*, px, uniform_list};
 
 use crate::app::{GravityNotes, format};
 use crate::theme::{self as tokens, Theme};
@@ -57,8 +57,18 @@ pub fn render(
         .child(new_button(&theme, cx));
 
     let list_theme = theme.clone();
+    let show_icons = state.prefs.show_note_icons;
+    let icons: std::collections::HashMap<String, String> = state
+        .active
+        .as_ref()
+        .map(|active| active.metadata.icons.clone().into_iter().collect())
+        .unwrap_or_default();
     let list_entity = cx.entity();
     let pinned_for_rows = pinned.clone();
+    // The virtualised list measures its first item at min-content width, so each row states its
+    // own width; without this the truncating text columns measure at their full unwrapped width
+    // and the row clips at the pane edge instead of ellipsising.
+    let row_width = (width - 1.0).max(0.0);
     let hovered = state.hovered_note.clone();
     let menu_note = match &state.open_menu {
         Some(crate::app::MenuKind::NoteRow(id)) => Some(id.clone()),
@@ -67,7 +77,7 @@ pub fn render(
     let list = uniform_list(
         "note-list-rows",
         notes.len(),
-        move |range, _window, cx| {
+        move |range, window, cx| {
             let mut rows = Vec::new();
             for index in range {
                 let Some(note) = notes.get(index) else {
@@ -75,16 +85,21 @@ pub fn render(
                 };
                 let selected = open_id.as_deref() == Some(note.id.as_str());
                 let is_pinned = pinned_for_rows.contains(&note.id);
+                let icon = icons.get(&note.id).cloned();
                 let show_actions = hovered.as_deref() == Some(note.id.as_str())
                     || menu_note.as_deref() == Some(note.id.as_str());
                 let row = row(
                     &list_theme,
+                    window,
                     note,
                     selected,
                     is_pinned,
                     show_actions,
                     show_folder,
                     row_height,
+                    row_width,
+                    show_icons,
+                    icon.as_deref(),
                 );
                 let id = note.id.clone();
                 let entity = list_entity.clone();
@@ -237,17 +252,42 @@ fn new_button(theme: &Theme, cx: &mut Context<GravityNotes>) -> impl IntoElement
 
 fn row(
     theme: &Theme,
+    window: &mut Window,
     note: &gn_core::types::NoteMeta,
     selected: bool,
     pinned: bool,
     show_actions: bool,
     show_folder: bool,
     row_height: f32,
+    row_width: f32,
+    show_icons: bool,
+    icon: Option<&str>,
 ) -> gpui::Stateful<gpui::Div> {
     let t = theme.clone();
     let date = format::list_time(note.updated_at);
     let preview = note.preview.clone().unwrap_or_default();
     let folder = gn_core::note_text::dirname(&note.id).to_string();
+
+    // gpui's div-level text ellipsis is unreliable inside the virtualised list (the list measures
+    // its first item at min-content width), and the reference app ellipsises every truncated line.
+    // So fit the strings to the space we actually have, with a real "…" measured in the same font.
+    let icon_slot = if show_icons { 32.0 + 10.0 } else { 0.0 };
+    let inner = (row_width - 16.0 - 12.0 - icon_slot).max(0.0);
+    let date_width = measure_text(window, &date, tokens::UI_FONT, tokens::FS_TIME, gpui::FontWeight::NORMAL);
+    let preview_max = (inner - date_width - 8.0).max(12.0);
+    let preview = fit_text(window, &preview, tokens::UI_FONT, tokens::FS_PREVIEW, gpui::FontWeight::NORMAL, preview_max);
+    let pin_slot = if pinned { 12.0 + 6.0 } else { 0.0 };
+    let dots_slot = 16.0 + 6.0;
+    let title_max = (inner - pin_slot - dots_slot).max(12.0);
+    let title = fit_text(window, &note.title, tokens::UI_FONT, tokens::FS_UI, gpui::FontWeight(560.0), title_max);
+    let folder_text = fit_text(
+        window,
+        &gn_core::note_text::format_crumb(&folder),
+        tokens::UI_FONT,
+        tokens::FS_UI_SM,
+        gpui::FontWeight::NORMAL,
+        (inner - 12.0 - 4.0).max(12.0),
+    );
 
     let mut text = div()
         .flex()
@@ -269,12 +309,14 @@ fn row(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_size(px(tokens::FS_UI))
                         .line_height(px(17.0))
                         .font_weight(gpui::FontWeight(560.0))
                         .text_color(t.text_1)
-                        .child(note.title.clone()),
+                        .child(title.clone()),
                 )
                 .child(
                     div()
@@ -288,9 +330,10 @@ fn row(
         .child(
             div()
                 .flex()
-                .items_baseline()
+                .items_center()
                 .gap(px(8.0))
                 .min_w_0()
+                .overflow_hidden()
                 .child(
                     div()
                         .flex_none()
@@ -303,11 +346,13 @@ fn row(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_size(px(tokens::FS_PREVIEW))
                         .line_height(px(15.0))
                         .text_color(t.text_2)
-                        .child(preview),
+                        .child(preview.clone()),
                 ),
         );
 
@@ -326,7 +371,7 @@ fn row(
                         .text_size(px(tokens::FS_UI_SM))
                         .line_height(px(15.0))
                         .text_color(t.text_3)
-                        .child(gn_core::note_text::format_crumb(&folder)),
+                        .child(folder_text.clone()),
                 ),
         );
     }
@@ -334,6 +379,7 @@ fn row(
     div()
         .id(gpui::ElementId::Name(format!("note-row:{}", note.id).into()))
         .flex()
+        .w(px(row_width))
         .items_center()
         .gap(px(10.0))
         .h(px(row_height))
@@ -347,6 +393,9 @@ fn row(
             let hover = t.bg_hover;
             let accent = t.accent_soft;
             move |this| if selected { this.bg(accent) } else { this.bg(hover) }
+        })
+        .when(show_icons, |this| {
+            this.child(crate::ui::panels::icon_tile_with(&t, icon))
         })
         .child(text)
 }
@@ -393,4 +442,65 @@ fn empty_state(
                 .text_color(t.text_4)
                 .child("Type to create a note"),
         )
+}
+
+
+/// Shape one line of text and return its width — the measuring half of the manual ellipsis.
+fn measure_text(
+    window: &mut Window,
+    text: &str,
+    family: &'static str,
+    size: f32,
+    weight: gpui::FontWeight,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let mut font = gpui::font(family);
+    font.weight = weight;
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(SharedString::from(text.to_string()), px(size), &[run], None);
+    f32::from(line.width)
+}
+
+/// Fit `text` into `max_width`, appending "…" when it does not fit. The cut is found by binary
+/// search over char boundaries and measured in the real font, so the result is exact.
+fn fit_text(
+    window: &mut Window,
+    text: &str,
+    family: &'static str,
+    size: f32,
+    weight: gpui::FontWeight,
+    max_width: f32,
+) -> String {
+    if text.is_empty() || measure_text(window, text, family, size, weight) <= max_width {
+        return text.to_string();
+    }
+    let ellipsis = "\u{2026}";
+    let ellipsis_width = measure_text(window, ellipsis, family, size, weight);
+    let budget = (max_width - ellipsis_width).max(0.0);
+    let chars: Vec<char> = text.chars().collect();
+    let mut low = 0usize;
+    let mut high = chars.len();
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        let candidate: String = chars[..mid].iter().collect();
+        if measure_text(window, &candidate, family, size, weight) <= budget {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let mut out: String = chars[..low].iter().collect();
+    out.push_str(ellipsis);
+    out.trim_end().to_string()
 }
