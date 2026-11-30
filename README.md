@@ -35,8 +35,9 @@ docs/            port plan, status log, block-editor design, parity report
   export/import; folder watcher for external edits; optimistic-concurrency saves with a conflict
   banner (reload / keep mine / save as copy).
 - Notion-style block editor writing plain Markdown: 17 block types, slash menu, hover gutter with
-  drag-reorder and block menus, block selection + toolbar, Markdown-as-you-type, marks, tables,
-  callouts/toggles/cuts, wiki links, inline colours, undo/redo.
+  drag-reorder and block menus, block selection + toolbar, Markdown-as-you-type, marks, cell-level
+  table editing, callouts/toggles/cuts, wiki-link chips with a `[[` picker and follow, ⌘K link
+  card, real attachment images (paste/drop/pick, alt + replace), inline colours, undo/redo.
 - Raw Markdown source mode (⌘⇧;) and a read-only preview (⌘⇧P) with the original's YFM rendering.
 - Ranked full-text search with snippets and create-on-Enter; folder rail with pins; note-list
   sorting/pinning/hover actions; linked-references drawer; note icons.
