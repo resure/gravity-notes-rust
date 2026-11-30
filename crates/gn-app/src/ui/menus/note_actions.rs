@@ -16,11 +16,7 @@ use super::{
     action, attach_action, card, group_list, hint, segmented,
 };
 
-pub fn build(
-    state: &GravityNotes,
-    layout: &Geometry,
-    cx: &mut Context<GravityNotes>,
-) -> BuiltMenu {
+pub fn build(state: &GravityNotes, layout: &Geometry, cx: &mut Context<GravityNotes>) -> BuiltMenu {
     let theme = state.theme.clone();
     let view = cx.entity().downgrade();
     let Some(session) = state.session.as_ref() else {
@@ -34,40 +30,27 @@ pub fn build(
     let (font_override, width_override) = state.note_appearance();
     let font_current = font_override.as_deref().and_then(EditorFont::parse);
     let width_current = width_override.as_deref().and_then(TextWidth::parse);
-    let reset = (font_override.is_some() || width_override.is_some()).then(|| {
-        action(|this, _window, cx| this.reset_note_appearance(cx))
-    });
+    let reset = (font_override.is_some() || width_override.is_some())
+        .then(|| action(|this, _window, cx| this.reset_note_appearance(cx)));
 
-    let mut card_div = card(
-        &theme,
-        Some(NOTE_MENU_WIDTH),
-        left,
-        top,
-        max_height,
-    )
-    .child(panel(
-        &theme,
-        "Font",
-        "seg-font",
-        reset,
-        font_segments(font_current),
-        &view,
-    ))
-    .child(panel(
-        &theme,
-        "Text width",
-        "seg-width",
-        None,
-        width_segments(width_current),
-        &view,
-    ))
-    .child(
-        div()
-            .h(px(1.0))
-            .mx(px(8.0))
-            .my(px(4.0))
-            .bg(theme.line),
-    );
+    let mut card_div = card(&theme, Some(NOTE_MENU_WIDTH), left, top, max_height)
+        .child(panel(
+            &theme,
+            "Font",
+            "seg-font",
+            reset,
+            font_segments(font_current),
+            &view,
+        ))
+        .child(panel(
+            &theme,
+            "Text width",
+            "seg-width",
+            None,
+            width_segments(width_current),
+            &view,
+        ))
+        .child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(theme.line));
 
     // ── The note's own actions ─────────────────────────────────────────────────────────────
     let pinned = state
@@ -80,13 +63,12 @@ pub fn build(
         || state.ui.text_file_mode == TextFileModePref::Markdown;
 
     let preview_icon = if preview_mode { "check" } else { "eye" };
-    let mut items = MenuItems::new()
-        .item(
-            MenuItemData::new("Read-only preview")
-                .icon(preview_icon)
-                .hint(hint("mod+shift+p")),
-            action(|this, window, cx| this.on_toggle_preview(window, cx)),
-        );
+    let mut items = MenuItems::new().item(
+        MenuItemData::new("Read-only preview")
+            .icon(preview_icon)
+            .hint(hint("mod+shift+p")),
+        action(|this, window, cx| this.on_toggle_preview(window, cx)),
+    );
     if markdown {
         items = items.item(
             MenuItemData::new("Markup instead of blocks")
@@ -102,41 +84,44 @@ pub fn build(
     let mut groups = vec![items];
     groups.push(
         MenuItems::new()
-        .item(
-            MenuItemData::new(if pinned { "Unpin" } else { "Pin to top" })
-                .icon(if pinned { "pin-slash" } else { "pin" }),
-            action(move |this, _, cx| this.toggle_pinned(&pin_target, cx)),
-        )
-        .item(
-            MenuItemData::new("Rename").icon("pencil").hint(hint("f2")),
-            action(|this, window, cx| {
-                // Focus the title field, which commits the rename on blur/Enter.
-                this.on_rename_note(window, cx);
-            }),
-        )
-        .item(
-            MenuItemData::new("Move to…")
-                .icon("arrow-right")
-                .hint(hint("mod+shift+m")),
-            action(move |this, _, cx| {
-                this.open_dialog(
-                    DialogKind::MoveTo {
-                        note_id: move_target.clone(),
-                    },
-                    cx,
-                )
-            }),
-        )
-        .item(
-            MenuItemData::new("Duplicate")
-                .icon("copy")
-                .hint(hint("mod+d")),
-            action(|this, window, cx| this.on_duplicate_note(window, cx)),
-        )
-        .item(
-            MenuItemData::new("Reveal in Finder").icon("folder-open"),
-            action(move |this, _, cx| this.reveal_path(reveal_target.clone(), cx)),
-        ),
+            .item(
+                MenuItemData::new(if pinned { "Unpin" } else { "Pin to top" }).icon(if pinned {
+                    "pin-slash"
+                } else {
+                    "pin"
+                }),
+                action(move |this, _, cx| this.toggle_pinned(&pin_target, cx)),
+            )
+            .item(
+                MenuItemData::new("Rename").icon("pencil").hint(hint("f2")),
+                action(|this, window, cx| {
+                    // Focus the title field, which commits the rename on blur/Enter.
+                    this.on_rename_note(window, cx);
+                }),
+            )
+            .item(
+                MenuItemData::new("Move to…")
+                    .icon("arrow-right")
+                    .hint(hint("mod+shift+m")),
+                action(move |this, _, cx| {
+                    this.open_dialog(
+                        DialogKind::MoveTo {
+                            note_id: move_target.clone(),
+                        },
+                        cx,
+                    )
+                }),
+            )
+            .item(
+                MenuItemData::new("Duplicate")
+                    .icon("copy")
+                    .hint(hint("mod+d")),
+                action(|this, window, cx| this.on_duplicate_note(window, cx)),
+            )
+            .item(
+                MenuItemData::new("Reveal in Finder").icon("folder-open"),
+                action(move |this, _, cx| this.reveal_path(reveal_target.clone(), cx)),
+            ),
     );
     groups.push(MenuItems::new().item(
         MenuItemData::new("Copy link to note").icon("link"),
@@ -144,20 +129,18 @@ pub fn build(
             super::copy_note_link(&link_target, this, cx);
         }),
     ));
-    groups.push(MenuItems::new().item(
-        MenuItemData::new("Delete")
-            .icon("trash")
-            .hint(hint("mod+shift+backspace"))
-            .danger(),
-        action(|this, window, cx| this.on_trash_note(window, cx)),
-    ));
+    groups.push(
+        MenuItems::new().item(
+            MenuItemData::new("Delete")
+                .icon("trash")
+                .hint(hint("mod+shift+backspace"))
+                .danger(),
+            action(|this, window, cx| this.on_trash_note(window, cx)),
+        ),
+    );
     // `.note-menu`'s 4px padding plus the popup menu's own 4px: rows sit 8px inside the card
     // (the panels above are only one padding step in, which is why they start 4px to their left).
-    card_div = card_div.child(
-        div()
-            .p(px(4.0))
-            .child(group_list(&theme, &groups, &view)),
-    );
+    card_div = card_div.child(div().p(px(4.0)).child(group_list(&theme, &groups, &view)));
 
     BuiltMenu {
         cards: vec![card_div.into_any_element()],

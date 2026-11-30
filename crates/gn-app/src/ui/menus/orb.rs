@@ -81,8 +81,7 @@ pub fn build(
             &view,
             action(move |this, _, cx| {
                 // Selecting the already-open workspace is a no-op in the original.
-                if this.active.as_ref().map(|active| active.entry.id.as_str())
-                    == Some(id.as_str())
+                if this.active.as_ref().map(|active| active.entry.id.as_str()) == Some(id.as_str())
                 {
                     return;
                 }
@@ -133,9 +132,10 @@ pub fn build(
             MenuItemData::new("Manage attachments…").icon("paperclip"),
             action(|this, _, cx| this.open_dialog(DialogKind::Attachments, cx)),
         )
-        .item(trash_item, action(|this, _, cx| {
-            this.open_dialog(DialogKind::Trash, cx)
-        }))
+        .item(
+            trash_item,
+            action(|this, _, cx| this.open_dialog(DialogKind::Trash, cx)),
+        )
         .item(
             MenuItemData::new("Reload notes").icon("refresh"),
             action(|this, _, cx| this.load_snapshot(cx)),
@@ -174,12 +174,11 @@ pub fn build(
         false,
     )
     .when(submenu_open, |this| this.bg(theme.bg_hover))
-    .child(
-        div()
-            .flex_none()
-            .text_color(theme.text_3)
-            .child(glyph("chevron-right", 12.0, theme.text_3)),
-    );
+    .child(div().flex_none().text_color(theme.text_3).child(glyph(
+        "chevron-right",
+        12.0,
+        theme.text_3,
+    )));
     let toggle_submenu = {
         let view = view.clone();
         theme_row.on_click(move |_, _, cx| {
@@ -233,9 +232,12 @@ pub fn build(
             if state.prefs.theme == pref {
                 data = data.icon("check");
             }
-            entries = entries.item(data, action(move |this, _, cx| {
-                this.set_theme_pref(pref, cx);
-            }));
+            entries = entries.item(
+                data,
+                action(move |this, _, cx| {
+                    this.set_theme_pref(pref, cx);
+                }),
+            );
         }
         let submenu = card(&theme, None, submenu_left, submenu_top, submenu_max)
             .child(item_list(&theme, &entries, &view));

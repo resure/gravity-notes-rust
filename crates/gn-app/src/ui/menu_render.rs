@@ -10,6 +10,8 @@
 //! interceptor while a menu is up (interceptors run before key bindings). The layer also carries a
 //! plain `on_key_down` for the case where focus is already inside the overlay.
 
+// The per-anchor menu modules live in `ui/menus/`; `ui/mod.rs` is owned by the chrome ports, so the
+// module is wired from here with an explicit path instead.
 #[path = "menus/mod.rs"]
 mod menus;
 
@@ -41,24 +43,30 @@ pub fn render(
     };
 
     let menu_layer = div()
-            .id("menu-overlay")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+        .id("menu-overlay")
+        .absolute()
+        .inset_0()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
                 menus::reset_transient_state(cx);
                 this.close_menu(cx);
-            }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, _, _, cx| {
                 menus::reset_transient_state(cx);
                 this.close_menu(cx);
-            }))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    menus::reset_transient_state(cx);
-                    this.close_menu(cx);
-                }
-            }))
-            .children(built.cards);
+            }),
+        )
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                menus::reset_transient_state(cx);
+                this.close_menu(cx);
+            }
+        }))
+        .children(built.cards);
 
     Some(menu_layer.into_any_element())
 }

@@ -56,58 +56,56 @@ pub fn build(
 
     // FolderRail.tsx's `folderMenuItems`: one group of row actions (with the cursor's "New note"
     // convenience on top) and Delete in its own group so the menu draws one hairline above it.
-    let groups = vec![
-        MenuItems::new()
-            .item(MenuItemData::new("New note").icon("plus"), {
-                let target = path_owned.clone();
-                action(move |this, _, cx| {
-                    this.select_folder(Some(target.clone()), cx);
-                    this.new_note(cx);
-                })
-            })
-            .item(
-                MenuItemData::new(if pinned { "Unpin" } else { "Pin to top" })
-                    .icon(if pinned { "pin-slash" } else { "pin" }),
-                {
+    let groups =
+        vec![
+            MenuItems::new()
+                .item(MenuItemData::new("New note").icon("plus"), {
                     let target = path_owned.clone();
-                    action(move |this, _, cx| this.toggle_pinned(&target, cx))
-                },
-            )
-            .item(
-                MenuItemData::new("Rename").icon("pencil").hint(hint("f2")),
-                todo("Renaming a folder lands with inline folder rename"),
-            )
-            .item(
-                MenuItemData::new("New subfolder")
-                    .icon("folder-plus")
-                    .hint(hint("n")),
-                todo("New subfolder lands with inline folder naming"),
-            )
-            .item(
-                MenuItemData::new("Reveal in Finder").icon("folder-open"),
-                {
+                    action(move |this, _, cx| {
+                        this.select_folder(Some(target.clone()), cx);
+                        this.new_note(cx);
+                    })
+                })
+                .item(
+                    MenuItemData::new(if pinned { "Unpin" } else { "Pin to top" })
+                        .icon(if pinned { "pin-slash" } else { "pin" }),
+                    {
+                        let target = path_owned.clone();
+                        action(move |this, _, cx| this.toggle_pinned(&target, cx))
+                    },
+                )
+                .item(
+                    MenuItemData::new("Rename").icon("pencil").hint(hint("f2")),
+                    todo("Renaming a folder lands with inline folder rename"),
+                )
+                .item(
+                    MenuItemData::new("New subfolder")
+                        .icon("folder-plus")
+                        .hint(hint("n")),
+                    todo("New subfolder lands with inline folder naming"),
+                )
+                .item(MenuItemData::new("Reveal in Finder").icon("folder-open"), {
                     let target = path_owned.clone();
                     action(move |this, _, cx| this.reveal_path(target.clone(), cx))
+                }),
+            MenuItems::new().item(
+                MenuItemData::new("Delete folder")
+                    .icon("trash")
+                    .danger()
+                    .disabled(!deletable),
+                {
+                    let target = path_owned.clone();
+                    action(move |this, _, cx| {
+                        this.open_dialog(
+                            DialogKind::ConfirmDeleteFolder {
+                                path: target.clone(),
+                            },
+                            cx,
+                        )
+                    })
                 },
             ),
-        MenuItems::new().item(
-            MenuItemData::new("Delete folder")
-                .icon("trash")
-                .danger()
-                .disabled(!deletable),
-            {
-                let target = path_owned.clone();
-                action(move |this, _, cx| {
-                    this.open_dialog(
-                        DialogKind::ConfirmDeleteFolder {
-                            path: target.clone(),
-                        },
-                        cx,
-                    )
-                })
-            },
-        ),
-    ];
+        ];
 
     let row_top = RAIL_ROWS_TOP + index as f32 * (RAIL_ROW_HEIGHT + RAIL_GAP);
     let row_bottom = row_top + RAIL_ROW_HEIGHT;

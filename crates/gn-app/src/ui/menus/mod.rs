@@ -23,7 +23,7 @@ use gpui::{
 use crate::app::GravityNotes;
 use crate::theme::{self as tokens, Theme};
 use crate::ui::glyph::glyph;
-use crate::widgets::menu::{self, MenuEntry, MenuItemData, MENU_ITEM_HEIGHT, MENU_PADDING};
+use crate::widgets::menu::{self, MENU_ITEM_HEIGHT, MENU_PADDING, MenuEntry, MenuItemData};
 
 pub mod note_actions;
 pub mod note_row;
@@ -119,6 +119,7 @@ pub fn action(
 }
 
 /// A menu row whose feature hasn't landed yet: run it and the app reports where it went.
+/// TODO(port): replace each `todo(...)` row with the real behaviour as its feature module lands.
 pub fn todo(message: &'static str) -> MenuAction {
     action(move |this, _, cx| this.toast(message, cx))
 }
@@ -174,15 +175,10 @@ impl MenuItems {
         self.actions.push(run);
         self
     }
-
 }
 
 /// Render a menu's rows; selecting one runs its action and closes the menu.
-pub fn item_list(
-    theme: &Theme,
-    items: &MenuItems,
-    view: &WeakEntity<GravityNotes>,
-) -> Div {
+pub fn item_list(theme: &Theme, items: &MenuItems, view: &WeakEntity<GravityNotes>) -> Div {
     let actions = Rc::new(items.actions.clone());
     let view = view.clone();
     menu::list(theme, &items.entries, move |index, window, cx| {
@@ -196,11 +192,7 @@ pub fn item_list(
 /// Render several row groups with gravity.css's inset hairline between them. Group breaks live in
 /// the styled separators here rather than in [`crate::widgets::menu::list`]'s plain ones, whose
 /// border takes no theme colour.
-pub fn group_list(
-    theme: &Theme,
-    groups: &[MenuItems],
-    view: &WeakEntity<GravityNotes>,
-) -> Div {
+pub fn group_list(theme: &Theme, groups: &[MenuItems], view: &WeakEntity<GravityNotes>) -> Div {
     let mut container = div().flex().flex_col();
     for (index, group) in groups.iter().enumerate() {
         if index > 0 {
@@ -261,11 +253,7 @@ pub fn card(
 /// The group break from gravity.css: a 1px hairline inset 8px, 4px above and below. Painted as a
 /// background (not a 1px border) so it lands on whole device pixels like the original's line.
 pub fn hairline(theme: &Theme) -> Div {
-    div()
-        .h(px(1.0))
-        .mx(px(8.0))
-        .my(px(4.0))
-        .bg(theme.line)
+    div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(theme.line)
 }
 
 // ── Custom rows ────────────────────────────────────────────────────────────────────────────
@@ -284,7 +272,10 @@ pub fn row(
     let t = theme.clone();
     let text_color = if danger { t.danger } else { t.text_1 };
     let hint_color = if danger {
-        Hsla { a: 0.75, ..t.danger }
+        Hsla {
+            a: 0.75,
+            ..t.danger
+        }
     } else {
         t.text_3
     };
@@ -355,7 +346,10 @@ pub enum DotKind {
 pub fn dot(theme: &Theme, kind: DotKind) -> Div {
     let color = match kind {
         DotKind::Active => theme.accent,
-        DotKind::Neutral => Hsla { a: 0.18, ..theme.text_1 },
+        DotKind::Neutral => Hsla {
+            a: 0.18,
+            ..theme.text_1
+        },
         DotKind::Danger => theme.danger,
     };
     div().w(px(7.0)).h(px(7.0)).rounded_full().bg(color)
@@ -508,27 +502,25 @@ pub fn install_escape_handler(cx: &mut Context<GravityNotes>) {
         return;
     }
     let view = cx.entity().downgrade();
-    let subscription = cx.intercept_keystrokes(
-        move |event: &gpui::KeystrokeEvent, _window, cx| {
-            if event.keystroke.key != "escape" {
-                return;
+    let subscription = cx.intercept_keystrokes(move |event: &gpui::KeystrokeEvent, _window, cx| {
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        let Some(view) = view.upgrade() else {
+            return;
+        };
+        let mut handled = false;
+        let _ = view.update(cx, |this, cx| {
+            if this.open_menu.is_some() {
+                reset_transient_state(cx);
+                this.close_menu(cx);
+                handled = true;
             }
-            let Some(view) = view.upgrade() else {
-                return;
-            };
-            let mut handled = false;
-            let _ = view.update(cx, |this, cx| {
-                if this.open_menu.is_some() {
-                    reset_transient_state(cx);
-                    this.close_menu(cx);
-                    handled = true;
-                }
-            });
-            if handled {
-                cx.stop_propagation();
-            }
-        },
-    );
+        });
+        if handled {
+            cx.stop_propagation();
+        }
+    });
     cx.set_global(EscapeInterceptor(subscription));
 }
 
@@ -647,8 +639,8 @@ impl GravityNotes {
             store.save(&meta.id, &note.content, 0)?;
             Ok::<_, gn_core::storage::StoreError>(meta.id)
         });
-        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
-            match task.await {
+        cx.spawn(
+            async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| match task.await {
                 Ok(new_id) => {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(active) = &mut this.active {
@@ -666,8 +658,8 @@ impl GravityNotes {
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| this.toast(error.to_string(), cx));
                 }
-            }
-        })
+            },
+        )
         .detach();
     }
 
@@ -715,11 +707,17 @@ impl GravityNotes {
                         };
                         active.metadata =
                             gn_core::metadata::with_trashed(&active.metadata, &id, entry);
-                        if this.session.as_ref().is_some_and(|session| session.meta.id == id) {
+                        if this
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| session.meta.id == id)
+                        {
                             // The open note just left the vault: clear the sidecar's active id.
-                            active.metadata = gn_core::metadata::with_active(&active.metadata, None);
+                            active.metadata =
+                                gn_core::metadata::with_active(&active.metadata, None);
                         }
-                        metadata_written = Some((Arc::clone(&active.store), active.metadata.clone()));
+                        metadata_written =
+                            Some((Arc::clone(&active.store), active.metadata.clone()));
                     }
                     if let Some((store, metadata)) = metadata_written {
                         cx.background_executor()
@@ -728,7 +726,11 @@ impl GravityNotes {
                             })
                             .detach();
                     }
-                    if this.session.as_ref().is_some_and(|session| session.meta.id == id) {
+                    if this
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.meta.id == id)
+                    {
                         this.session = None;
                     }
                     this.load_snapshot_with_window(cx);

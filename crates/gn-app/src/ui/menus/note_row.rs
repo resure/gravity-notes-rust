@@ -46,82 +46,79 @@ pub fn build(
         ROW_HEIGHT
     };
 
-    let pinned = active
-        .metadata
-        .pinned
-        .iter()
-        .any(|pinned| pinned == &id);
+    let pinned = active.metadata.pinned.iter().any(|pinned| pinned == &id);
     let mut groups = Vec::new();
     groups.push(
         MenuItems::new()
-        .item(
-            MenuItemData::new("Open in New Window")
-                .icon("new-window")
-                .hint(hint("mod+enter")),
-            todo("Open in New Window lands with multi-window support"),
-        )
-        .item(
-            MenuItemData::new(if pinned { "Unpin" } else { "Pin to top" })
-                .icon(if pinned { "pin-slash" } else { "pin" }),
-            {
-                let target = id.clone();
-                action(move |this, _, cx| this.toggle_pinned(&target, cx))
-            },
-        )
-        .item(
-            MenuItemData::new("Rename").icon("pencil").hint(hint("f2")),
-            todo("Renaming from the list lands with inline row rename"),
-        )
-        .item(
-            MenuItemData::new("Move to…")
-                .icon("arrow-right")
-                .hint(hint("mod+shift+m")),
-            {
-                let target = id.clone();
-                action(move |this, _, cx| {
-                    this.open_dialog(
-                        DialogKind::MoveTo {
-                            note_id: target.clone(),
-                        },
-                        cx,
-                    )
-                })
-            },
-        )
-        .item(
-            MenuItemData::new("Duplicate")
-                .icon("copy")
-                .hint(hint("mod+d")),
-            {
-                let target = id.clone();
-                action(move |this, _, cx| this.duplicate_note_by_id(target.clone(), cx))
-            },
-        )
-        .item(
-            MenuItemData::new("Reveal in Finder").icon("folder-open"),
-            {
+            .item(
+                MenuItemData::new("Open in New Window")
+                    .icon("new-window")
+                    .hint(hint("mod+enter")),
+                todo("Open in New Window lands with multi-window support"),
+            )
+            .item(
+                MenuItemData::new(if pinned { "Unpin" } else { "Pin to top" }).icon(if pinned {
+                    "pin-slash"
+                } else {
+                    "pin"
+                }),
+                {
+                    let target = id.clone();
+                    action(move |this, _, cx| this.toggle_pinned(&target, cx))
+                },
+            )
+            .item(
+                MenuItemData::new("Rename").icon("pencil").hint(hint("f2")),
+                todo("Renaming from the list lands with inline row rename"),
+            )
+            .item(
+                MenuItemData::new("Move to…")
+                    .icon("arrow-right")
+                    .hint(hint("mod+shift+m")),
+                {
+                    let target = id.clone();
+                    action(move |this, _, cx| {
+                        this.open_dialog(
+                            DialogKind::MoveTo {
+                                note_id: target.clone(),
+                            },
+                            cx,
+                        )
+                    })
+                },
+            )
+            .item(
+                MenuItemData::new("Duplicate")
+                    .icon("copy")
+                    .hint(hint("mod+d")),
+                {
+                    let target = id.clone();
+                    action(move |this, _, cx| this.duplicate_note_by_id(target.clone(), cx))
+                },
+            )
+            .item(MenuItemData::new("Reveal in Finder").icon("folder-open"), {
                 let target = id.clone();
                 action(move |this, _, cx| this.reveal_path(target.clone(), cx))
+            }),
+    );
+    groups.push(
+        MenuItems::new().item(MenuItemData::new("Copy link to note").icon("link"), {
+            let target = id.clone();
+            action(move |this, _, cx| super::copy_note_link(&target, this, cx))
+        }),
+    );
+    groups.push(
+        MenuItems::new().item(
+            MenuItemData::new("Delete")
+                .icon("trash")
+                .hint(hint("mod+shift+backspace"))
+                .danger(),
+            {
+                let target = id.clone();
+                action(move |this, _, cx| this.trash_note_by_id(target.clone(), cx))
             },
         ),
     );
-    groups.push(MenuItems::new().item(
-        MenuItemData::new("Copy link to note").icon("link"),
-        {
-            let target = id.clone();
-            action(move |this, _, cx| super::copy_note_link(&target, this, cx))
-        },
-    ));
-    groups.push(MenuItems::new().item(
-        MenuItemData::new("Delete")
-            .icon("trash")
-            .hint(hint("mod+shift+backspace"))
-            .danger(),
-        {
-            let target = id.clone();
-            action(move |this, _, cx| this.trash_note_by_id(target.clone(), cx))
-        },
-    ));
 
     let row_top = TOPBAR_HEIGHT + LIST_TOOLBAR_HEIGHT + index as f32 * row_height;
     // Gravity anchors `bottom-start` to the row's 24px `⋯` button, which overhangs the 17px title

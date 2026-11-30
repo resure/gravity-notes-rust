@@ -19,11 +19,7 @@ const SORT_BUTTON_LEFT: f32 = 6.0 + 24.0 + 6.0;
 /// The sort control is 24px tall, centred in the 40px toolbar.
 const SORT_BUTTON_HEIGHT: f32 = 24.0;
 
-pub fn build(
-    state: &GravityNotes,
-    layout: &Geometry,
-    cx: &mut Context<GravityNotes>,
-) -> BuiltMenu {
+pub fn build(state: &GravityNotes, layout: &Geometry, cx: &mut Context<GravityNotes>) -> BuiltMenu {
     let theme = state.theme.clone();
     let view = cx.entity().downgrade();
     let left = layout.sidebar_left + SORT_BUTTON_LEFT;
@@ -41,7 +37,8 @@ pub fn build(
             action(move |this, _, cx| this.set_sort_mode(mode, cx)),
         );
     }
-    let card_div = card(&theme, None, left, top, max_height).child(item_list(&theme, &items, &view));
+    let card_div =
+        card(&theme, None, left, top, max_height).child(item_list(&theme, &items, &view));
     BuiltMenu {
         cards: vec![card_div.into_any_element()],
     }

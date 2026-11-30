@@ -70,7 +70,8 @@ pub const GUTTER: f32 = 30.0;
 /// `.note-preview__body { padding: 4px … 16px }`.
 const TOP_PADDING: f32 = 4.0;
 const BOTTOM_PADDING: f32 = 16.0;
-/// The raw-Markdown surface insets one notch further (`--editor-gutter + 4px`).
+/// The raw-Markdown surface insets one notch further: `calc(--editor-gutter + 4px)` = 32px with
+/// the pane's 28px gutter (EditorPane.css `.plain-text-preview`).
 const PLAIN_TEXT_GUTTER: f32 = GUTTER + 2.0;
 
 // ── Typography (NotePreview.css + YFM base.css, resolved per editor font) ───────────────────
@@ -150,10 +151,12 @@ const IMAGE_PLACEHOLDER_HEIGHT: f32 = 180.0;
 /// Which surface to draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PreviewMode {
-    /// The rendered YFM preview (⌘⇧P).
+    /// The rendered YFM preview (⌘⇧P), and the temporary Blocks-mode body.
     #[default]
     Full,
-    /// Literal Markdown, pre-wrap at the editor font (the raw-source surface).
+    /// Literal Markdown, pre-wrap at the editor font — the read-only text-file body (the port's
+    /// `.plain-text-preview`), ready for the surface that currently parses non-Markdown notes.
+    #[allow(dead_code)]
     PlainText,
 }
 
@@ -316,13 +319,7 @@ impl<'a> Preview<'a> {
             } else {
                 spacing.top.max(previous_bottom)
             };
-            elements.push(
-                div()
-                    .w_full()
-                    .mt(px(top))
-                    .child(element)
-                    .into_any_element(),
-            );
+            elements.push(div().w_full().mt(px(top)).child(element).into_any_element());
             previous_bottom = spacing.bottom;
             is_first = false;
             index = next;
@@ -447,7 +444,12 @@ impl<'a> Preview<'a> {
             } else {
                 self.list_gap
             };
-            container = container.child(div().w_full().mb(px(bottom)).child(self.list_item(block, depth)));
+            container = container.child(
+                div()
+                    .w_full()
+                    .mb(px(bottom))
+                    .child(self.list_item(block, depth)),
+            );
         }
         (
             container.into_any_element(),
@@ -472,7 +474,13 @@ impl<'a> Preview<'a> {
                 .unwrap_or_else(|| list_marker(block, &self.numbers));
             self.text_marker(label)
         };
-        let content = self.inline_html_at(&block.html, self.body, self.list_line, color, FontWeight::NORMAL);
+        let content = self.inline_html_at(
+            &block.html,
+            self.body,
+            self.list_line,
+            color,
+            FontWeight::NORMAL,
+        );
         let row = div()
             .flex()
             .items_start()
@@ -505,14 +513,19 @@ impl<'a> Preview<'a> {
             .h(px(CHECKBOX_SIZE))
             .rounded(px(CHECKBOX_RADIUS))
             .border(px(CHECKBOX_BORDER))
-            .border_color(if checked { self.theme.accent } else { self.theme.text_4 })
+            .border_color(if checked {
+                self.theme.accent
+            } else {
+                self.theme.text_4
+            })
             .flex()
             .items_center()
             .justify_center();
         if checked {
-            boxed = boxed
-                .bg(self.theme.accent)
-                .child(glyph("check", CHECKBOX_SIZE * 0.65, white()));
+            boxed =
+                boxed
+                    .bg(self.theme.accent)
+                    .child(glyph("check", CHECKBOX_SIZE * 0.65, white()));
         }
         div()
             .w(px(MARKER_COLUMN))
@@ -585,17 +598,15 @@ impl<'a> Preview<'a> {
         let mut content = div().flex().flex_col().flex_1().min_w_0();
         // `.yfm-note .yfm-note-title { font-weight: 700 }`, 6px below (NotePreview's `p` margin).
         content = content.child(
-            div()
-                .mb(px(PARAGRAPH_BOTTOM))
-                .child(
-                    div()
-                        .text_size(px(self.body))
-                        .line_height(px(self.body_line))
-                        .font_family(self.family.clone())
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(self.theme.text_1)
-                        .child(title),
-                ),
+            div().mb(px(PARAGRAPH_BOTTOM)).child(
+                div()
+                    .text_size(px(self.body))
+                    .line_height(px(self.body_line))
+                    .font_family(self.family.clone())
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(self.theme.text_1)
+                    .child(title),
+            ),
         );
         content = content.children(children);
 
@@ -644,40 +655,39 @@ impl<'a> Preview<'a> {
             FontWeight::NORMAL,
         );
         let chevron = glyph(
-            if collapsed { "chevron-right" } else { "chevron-down" },
+            if collapsed {
+                "chevron-right"
+            } else {
+                "chevron-down"
+            },
             12.0,
             self.theme.text_2,
         );
-        let mut element = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .ml(px(indent))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .w_full()
-                    .py(px(CUT_TITLE_PADDING_Y))
-                    .pl(px(CUT_INDENT))
-                    .child(
-                        div()
-                            .w(px(CUT_CHEVRON))
-                            .h(px(CUT_CHEVRON))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(chevron),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .ml(px(CUT_CHEVRON_GAP))
-                            .child(title),
-                    ),
-            );
+        let mut element = div().flex().flex_col().w_full().ml(px(indent)).child(
+            div()
+                .flex()
+                .items_start()
+                .w_full()
+                .py(px(CUT_TITLE_PADDING_Y))
+                .pl(px(CUT_INDENT))
+                .child(
+                    div()
+                        .w(px(CUT_CHEVRON))
+                        .h(px(CUT_CHEVRON))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(chevron),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .ml(px(CUT_CHEVRON_GAP))
+                        .child(title),
+                ),
+        );
         if !collapsed && !children.is_empty() {
             element = element.child(
                 div()
@@ -733,22 +743,32 @@ impl<'a> Preview<'a> {
         }
         let head: Vec<String> = if header {
             (0..columns)
-                .map(|column| table.cells.first().and_then(|row| row.get(column)).cloned().unwrap_or_default())
+                .map(|column| {
+                    table
+                        .cells
+                        .first()
+                        .and_then(|row| row.get(column))
+                        .cloned()
+                        .unwrap_or_default()
+                })
                 .collect()
         } else {
             // GFM has no headerless table: the file carries an empty header row, and the original
             // preview renders it as one (a blank row with the header's wash).
             vec![String::new(); columns]
         };
-        let body: &[Vec<String>] = if header && !table.cells.is_empty() { &table.cells[1..] } else { &table.cells };
+        let body: &[Vec<String>] = if header && !table.cells.is_empty() {
+            &table.cells[1..]
+        } else {
+            &table.cells
+        };
 
         // A cell needs its text width plus the 2×20px padding; the extra 2px absorbs advance-sum
         // rounding (and a cell's trailing space), so a word never wraps by a hair.
         let mut natural: Vec<f32> = vec![0.0; columns];
         for (column, cell) in head.iter().enumerate() {
-            natural[column] = natural[column].max(
-                self.measure_cell(cx, cell, FontWeight(500.0)) + 2.0 * TABLE_CELL_X + 2.0,
-            );
+            natural[column] = natural[column]
+                .max(self.measure_cell(cx, cell, FontWeight(500.0)) + 2.0 * TABLE_CELL_X + 2.0);
         }
         for row in body {
             for (column, cell) in row.iter().enumerate().take(columns) {
@@ -758,7 +778,9 @@ impl<'a> Preview<'a> {
             }
         }
         let widths = column_widths(&natural, self.table_width, TABLE_MIN_COLUMN);
-        let aligns: Vec<TextAlign> = (0..columns).map(|column| text_align(column_align(table, column))).collect();
+        let aligns: Vec<TextAlign> = (0..columns)
+            .map(|column| text_align(column_align(table, column)))
+            .collect();
         let total: f32 = widths.iter().sum::<f32>() + 2.0 * TABLE_BORDER;
 
         let mut container = div()
@@ -774,7 +796,8 @@ impl<'a> Preview<'a> {
             let last = index + 1 == body.len();
             // `.yfm table tr:nth-child(2n)`: the second, fourth, … BODY row carries the stripe wash.
             let stripe = (index + 1) % 2 == 0;
-            container = container.child(self.table_row(row, Some(stripe), &widths, &aligns, columns, last));
+            container =
+                container.child(self.table_row(row, Some(stripe), &widths, &aligns, columns, last));
         }
         container.into_any_element()
     }
@@ -822,8 +845,13 @@ impl<'a> Preview<'a> {
         header: bool,
         last_row: bool,
     ) -> AnyElement {
-        let weight = if header { FontWeight(500.0) } else { FontWeight::NORMAL };
-        let content = self.inline_html_at(html, self.body, self.body_line, self.theme.text_1, weight);
+        let weight = if header {
+            FontWeight(500.0)
+        } else {
+            FontWeight::NORMAL
+        };
+        let content =
+            self.inline_html_at(html, self.body, self.body_line, self.theme.text_1, weight);
         let mut cell = div()
             .w(px(width))
             .min_w_0()
@@ -871,7 +899,10 @@ impl<'a> Preview<'a> {
             .map(str::to_string)
             .unwrap_or_else(|| file_label(&image.src));
         let external = is_external_src(&image.src);
-        let width = image.width.map(|width| width as f32).filter(|width| *width > 1.0);
+        let width = image
+            .width
+            .map(|width| width as f32)
+            .filter(|width| *width > 1.0);
         let mut placeholder = div()
             .h(px(IMAGE_PLACEHOLDER_HEIGHT))
             .flex()
@@ -1032,7 +1063,11 @@ impl<'a> Preview<'a> {
             }
             let style = resolve_style(run, self.theme);
             let mut font = gpui::font(self.family.clone());
-            font.weight = if run.marks.bold { FontWeight::BOLD } else { weight };
+            font.weight = if run.marks.bold {
+                FontWeight::BOLD
+            } else {
+                weight
+            };
             if run.marks.italic {
                 font.style = FontStyle::Italic;
             }
@@ -1106,7 +1141,11 @@ impl<'a> Preview<'a> {
                 1.0
             };
             let mut font = gpui::font(self.family.clone());
-            font.weight = if run.marks.bold { FontWeight::BOLD } else { weight };
+            font.weight = if run.marks.bold {
+                FontWeight::BOLD
+            } else {
+                weight
+            };
             if run.marks.italic {
                 font.style = FontStyle::Italic;
             }
@@ -1241,7 +1280,10 @@ fn html_line_breaks(html: &str) -> String {
             Some(6)
         } else if lower.starts_with("<br>") {
             Some(4)
-        } else if rest.get(..5).is_some_and(|start| start.eq_ignore_ascii_case("<br/>")) {
+        } else if rest
+            .get(..5)
+            .is_some_and(|start| start.eq_ignore_ascii_case("<br/>"))
+        {
             Some(5)
         } else {
             None
@@ -1360,7 +1402,10 @@ fn list_marker(block: &Block, numbers: &BTreeMap<String, ListNumber>) -> String 
     match block.block_type {
         BlockType::Bulleted => "–  ".to_string(),
         BlockType::Numbered => {
-            let ordinal = numbers.get(&block.id).map(|number| number.ordinal).unwrap_or(1);
+            let ordinal = numbers
+                .get(&block.id)
+                .map(|number| number.ordinal)
+                .unwrap_or(1);
             format!("{ordinal}. ")
         }
         _ => String::new(),
@@ -1381,7 +1426,13 @@ fn numbered_markers(blocks: &[Block]) -> BTreeMap<String, String> {
         let numbered = block.block_type == BlockType::Numbered;
         // A block that is not a numbered item ends its depth's count (and every deeper one), exactly
         // like `list_numbers`.
-        ancestors.retain(|level, _| if numbered { *level <= depth } else { *level < depth });
+        ancestors.retain(|level, _| {
+            if numbered {
+                *level <= depth
+            } else {
+                *level < depth
+            }
+        });
         if !numbered {
             continue;
         }
@@ -1407,13 +1458,7 @@ fn numbered_markers(blocks: &[Block]) -> BTreeMap<String, String> {
 
 /// The column count of a table: its widest row, at least one.
 fn table_columns(table: &TableData) -> usize {
-    table
-        .cells
-        .iter()
-        .map(Vec::len)
-        .max()
-        .unwrap_or(0)
-        .max(1)
+    table.cells.iter().map(Vec::len).max().unwrap_or(0).max(1)
 }
 
 /// GFM alignment for one column: the separator's marker, or left when the table does not say.
@@ -1440,10 +1485,7 @@ fn text_align(align: ColumnAlign) -> TextAlign {
 /// columns concede width in proportion to their *slack* (the part above `min_width`), so a short
 /// column stops giving width once it reaches the minimum and the long ones take the rest.
 fn column_widths(natural: &[f32], available: Option<f32>, min_width: f32) -> Vec<f32> {
-    let natural: Vec<f32> = natural
-        .iter()
-        .map(|width| width.max(min_width))
-        .collect();
+    let natural: Vec<f32> = natural.iter().map(|width| width.max(min_width)).collect();
     if natural.is_empty() {
         return natural;
     }
@@ -1500,18 +1542,18 @@ fn callout_icon(kind: Option<&str>) -> &'static str {
         .map(|(_, resolved)| *resolved)
         .unwrap_or(name.as_str());
     match resolved {
-        "note" => "\u{1f4dd}",     // 📝
+        "note" => "\u{1f4dd}",                 // 📝
         "info" | "todo" => "\u{2139}\u{fe0f}", // ℹ️
-        "tip" => "\u{1f4a1}",      // 💡
-        "success" => "\u{2705}",   // ✅
-        "question" => "\u{2753}",  // ❓
-        "warning" => "\u{26a0}\u{fe0f}", // ⚠️
-        "failure" => "\u{274c}",   // ❌
-        "danger" => "\u{1f6d1}",   // 🛑
-        "bug" => "\u{1f41e}",      // 🐞
-        "example" => "\u{1f4cb}",  // 📋
-        "quote" => "\u{1f4ac}",    // 💬
-        _ => "\u{1f4a1}",          // 💡 (unknown kind, like the original)
+        "tip" => "\u{1f4a1}",                  // 💡
+        "success" => "\u{2705}",               // ✅
+        "question" => "\u{2753}",              // ❓
+        "warning" => "\u{26a0}\u{fe0f}",       // ⚠️
+        "failure" => "\u{274c}",               // ❌
+        "danger" => "\u{1f6d1}",               // 🛑
+        "bug" => "\u{1f41e}",                  // 🐞
+        "example" => "\u{1f4cb}",              // 📋
+        "quote" => "\u{1f4ac}",                // 💬
+        _ => "\u{1f4a1}",                      // 💡 (unknown kind, like the original)
     }
 }
 
@@ -1560,13 +1602,7 @@ fn is_external_src(src: &str) -> bool {
 /// shaping; summing advances ignores kerning (a couple of px over a table cell), which is exactly
 /// the resolution table layout needs — the browser's auto layout measures content widths the same
 /// way before distributing slack.
-fn measure_text(
-    cx: &App,
-    text: &str,
-    size: f32,
-    family: &SharedString,
-    weight: FontWeight,
-) -> f32 {
+fn measure_text(cx: &App, text: &str, size: f32, family: &SharedString, weight: FontWeight) -> f32 {
     let text_system = cx.text_system();
     let mut font = gpui::font(family.clone());
     font.weight = weight;
@@ -1620,7 +1656,10 @@ mod tests {
         assert_eq!(html_line_breaks("a<br/>b"), "a\nb");
         assert_eq!(html_line_breaks("a<br />b"), "a\nb");
         assert_eq!(html_line_breaks("a<BR>b"), "a\nb");
-        assert_eq!(html_line_breaks("<strong>a<br>b</strong>"), "<strong>a\nb</strong>");
+        assert_eq!(
+            html_line_breaks("<strong>a<br>b</strong>"),
+            "<strong>a\nb</strong>"
+        );
         // Not a break: an escaped one, or a tag that merely starts the same way.
         assert_eq!(html_line_breaks("a&lt;br&gt;b"), "a&lt;br&gt;b");
         assert_eq!(html_line_breaks("a<brigade>b"), "a<brigade>b");
@@ -1637,12 +1676,12 @@ mod tests {
             },
         };
         assert_eq!(display_run_text(&run("[[Roadmap]]")), "Roadmap");
-        assert_eq!(display_run_text(&run("[[Folder/Deep|alias]]")), "Folder/Deep|alias");
-        assert_eq!(display_run_text(&run("plain")), "plain");
         assert_eq!(
-            display_run_text(&run("[[A]] and [[B]]")),
-            "A]] and [[B"
+            display_run_text(&run("[[Folder/Deep|alias]]")),
+            "Folder/Deep|alias"
         );
+        assert_eq!(display_run_text(&run("plain")), "plain");
+        assert_eq!(display_run_text(&run("[[A]] and [[B]]")), "A]] and [[B");
         let plain = Run {
             text: "[[not a link]]".into(),
             marks: inline::Marks::default(),
@@ -1665,35 +1704,59 @@ mod tests {
         let gap = 4.0;
         assert_eq!(
             block_spacing(&block(BlockType::Text, ""), gap),
-            Spacing { top: 0.0, bottom: 6.0 }
+            Spacing {
+                top: 0.0,
+                bottom: 6.0
+            }
         );
         assert_eq!(
             block_spacing(&block(BlockType::Heading1, ""), gap),
-            Spacing { top: 24.0, bottom: 4.0 }
+            Spacing {
+                top: 24.0,
+                bottom: 4.0
+            }
         );
         assert_eq!(
             block_spacing(&block(BlockType::Heading3, ""), gap),
-            Spacing { top: 15.0, bottom: 4.0 }
+            Spacing {
+                top: 15.0,
+                bottom: 4.0
+            }
         );
         assert_eq!(
             block_spacing(&block(BlockType::Heading6, ""), gap),
-            Spacing { top: 9.0, bottom: 4.0 }
+            Spacing {
+                top: 9.0,
+                bottom: 4.0
+            }
         );
         assert_eq!(
             block_spacing(&block(BlockType::Code, ""), gap),
-            Spacing { top: 12.0, bottom: 15.0 }
+            Spacing {
+                top: 12.0,
+                bottom: 15.0
+            }
         );
         assert_eq!(
             block_spacing(&block(BlockType::Divider, ""), gap),
-            Spacing { top: 24.0, bottom: 24.0 }
+            Spacing {
+                top: 24.0,
+                bottom: 24.0
+            }
         );
         assert_eq!(
             block_spacing(&block(BlockType::Todo, ""), gap),
-            Spacing { top: 0.0, bottom: 4.0 }
+            Spacing {
+                top: 0.0,
+                bottom: 4.0
+            }
         );
         assert_eq!(
             block_spacing(&block(BlockType::Toggle, ""), gap),
-            Spacing { top: 0.0, bottom: 15.0 }
+            Spacing {
+                top: 0.0,
+                bottom: 15.0
+            }
         );
     }
 
@@ -1708,13 +1771,19 @@ mod tests {
         });
         assert_eq!(
             block_spacing(&note, 4.0),
-            Spacing { top: 20.0, bottom: 20.0 }
+            Spacing {
+                top: 20.0,
+                bottom: 20.0
+            }
         );
         // An Obsidian callout is just a block.
         let obsidian = block(BlockType::Callout, "Body");
         assert_eq!(
             block_spacing(&obsidian, 4.0),
-            Spacing { top: 12.0, bottom: 15.0 }
+            Spacing {
+                top: 12.0,
+                bottom: 15.0
+            }
         );
     }
 
@@ -1755,7 +1824,11 @@ mod tests {
             blank_after_body: 1,
         });
         assert_eq!(
-            container_end(&[at_depth(cut, 2), at_depth(block(BlockType::Text, "c"), 3)], 0, 2),
+            container_end(
+                &[at_depth(cut, 2), at_depth(block(BlockType::Text, "c"), 3)],
+                0,
+                2
+            ),
             Some(2)
         );
     }
@@ -1857,7 +1930,12 @@ mod tests {
             at_depth(block(BlockType::Numbered, "c"), 1),
         ];
         let markers = numbered_markers(&under_bullet);
-        let marker = |index: usize| markers.get(&under_bullet[index].id).cloned().unwrap_or_default();
+        let marker = |index: usize| {
+            markers
+                .get(&under_bullet[index].id)
+                .cloned()
+                .unwrap_or_default()
+        };
         assert_eq!(marker(1), "1. ");
         assert_eq!(marker(2), "2. ");
     }
@@ -1955,14 +2033,23 @@ mod tests {
             inline_text("Hello <strong>world</strong><br>again"),
             "Hello world\nagain"
         );
-        assert_eq!(inline_text("<span class=\"wiki-link\">[[A]]</span>"), "[[A]]");
+        assert_eq!(
+            inline_text("<span class=\"wiki-link\">[[A]]</span>"),
+            "[[A]]"
+        );
     }
 
     #[test]
     fn yfm_note_colours_are_the_four_tokens() {
         let theme = Theme::default();
-        assert_eq!(yfm_kind_color("info", &theme), theme::oklch(0.55, 0.14, 250.0));
-        assert_eq!(yfm_kind_color("tip", &theme), theme::oklch(0.55, 0.13, 150.0));
+        assert_eq!(
+            yfm_kind_color("info", &theme),
+            theme::oklch(0.55, 0.14, 250.0)
+        );
+        assert_eq!(
+            yfm_kind_color("tip", &theme),
+            theme::oklch(0.55, 0.13, 150.0)
+        );
         assert_eq!(
             yfm_kind_color("warning", &theme),
             theme::oklch(0.62, 0.15, 55.0)
