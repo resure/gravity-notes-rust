@@ -140,44 +140,35 @@ fn main() {
                         .update(cx, |this, cx| this.flush_before_close(cx))
                         .unwrap_or(true)
                 });
-                let quit_view = view.clone();
-                window.on_action(
-                    std::any::TypeId::of::<actions::Quit>(),
-                    move |_, phase, _window, cx| {
-                        if phase == gpui::DispatchPhase::Bubble {
-                            return;
+            }
+            {
+                // Global (App-level) action listeners: dispatch runs inside a real frame, unlike
+                // `window.on_action` during window construction.
+                let quit_view = view.downgrade();
+                cx.on_action(move |_: &actions::Quit, cx: &mut gpui::App| {
+                    let flushes = quit_view
+                        .update(cx, |this, cx| this.flush_before_close(cx))
+                        .unwrap_or(true);
+                    if flushes {
+                        cx.quit();
+                    }
+                });
+                let close_view = view.downgrade();
+                cx.on_action(move |_: &actions::CloseWindow, cx: &mut gpui::App| {
+                    let flushes = close_view
+                        .update(cx, |this, cx| this.flush_before_close(cx))
+                        .unwrap_or(true);
+                    if flushes {
+                        if let Some(handle) = cx.active_window() {
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
                         }
-                        let flushes = quit_view
-                            .update(cx, |this, cx| this.flush_before_close(cx))
-                            .unwrap_or(true);
-                        if flushes {
-                            cx.quit();
-                        }
-                    },
-                );
-                let close_view = view.clone();
-                window.on_action(
-                    std::any::TypeId::of::<actions::CloseWindow>(),
-                    move |_, phase, window, cx| {
-                        if phase == gpui::DispatchPhase::Bubble {
-                            return;
-                        }
-                        let flushes = close_view
-                            .update(cx, |this, cx| this.flush_before_close(cx))
-                            .unwrap_or(true);
-                        if flushes {
-                            window.remove_window();
-                        }
-                    },
-                );
-                window.on_action(
-                    std::any::TypeId::of::<actions::MinimizeWindow>(),
-                    move |_, phase, window, _cx| {
-                        if phase != gpui::DispatchPhase::Bubble {
-                            window.minimize_window();
-                        }
-                    },
-                );
+                    }
+                });
+                cx.on_action(move |_: &actions::MinimizeWindow, cx: &mut gpui::App| {
+                    if let Some(handle) = cx.active_window() {
+                        let _ = handle.update(cx, |_, window, _| window.minimize_window());
+                    }
+                });
             }
             // Debug harness: `GN_DEBUG=cmd,cmd,…` drives the UI from the CLI so screenshots and
             // behaviour can be verified without synthetic input events (which macOS blocks for
