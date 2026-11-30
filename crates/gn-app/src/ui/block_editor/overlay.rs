@@ -935,10 +935,12 @@ impl BlockEditor {
                 .id(id)
                 .flex_1()
                 .h(px(26.0))
+                .px(px(7.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(4.0))
+                .whitespace_nowrap()
                 .text_size(px(12.0))
                 .text_color(if active {
                     self.options.text_1

@@ -1758,7 +1758,9 @@ impl BlockEditor {
     /// `slash[:query]`, `blockmenu[:turn|:color]`, `toolbar[:start-end]`, `hover[:index]`,
     /// `drag[:root-target-edge]`, and the pass-3 states:
     /// `wikimenu[:query]` (the `[[` picker over the first wiki link),
+    /// `wikifollow` (follow the first wiki link — opens/creates its note through the host),
     /// `image[:alt]` (hover the first image block, or open its alt field),
+    /// `imageinsert` (insert the first image block's reference below the caret's block),
     /// `table[:row-column]` (caret in a cell of the first table),
     /// `linkeditor` (wrap a word of the first text block in a link and open the ⌘K card).
     /// The normal UI paths remain the only way a user reaches these.
@@ -1860,6 +1862,46 @@ impl BlockEditor {
                     menu.query = argument;
                     menu.active = 0;
                 }
+            }
+            "wikifollow" => {
+                let found = self.document.blocks().iter().enumerate().find_map(|(index, _block)| {
+                    let text = self.document.text_of_cached(index);
+                    decorate::wiki_spans(&text)
+                        .first()
+                        .map(|span| (index, span.range.start))
+                });
+                let Some((index, start)) = found else {
+                    return;
+                };
+                self.document.set_cursor(Cursor::new(index, start + 2), false);
+                // Following opens another note, which updates the app entity currently rendering
+                // this editor: defer it to the end of the effect cycle.
+                let weak = cx.entity().downgrade();
+                _window.defer(cx, move |_window, cx| {
+                    let _ = weak.update(cx, |editor, cx| {
+                        editor.follow_wiki_link_at_caret(cx);
+                    });
+                });
+            }
+            "imageinsert" => {
+                let reference = self
+                    .document
+                    .blocks()
+                    .iter()
+                    .find_map(|block| {
+                        block.image.as_ref().map(|image| image.src.clone())
+                    })
+                    .unwrap_or_else(|| "Attachments/diagram.png".to_string());
+                let anchor = self
+                    .document
+                    .block(self.caret().block)
+                    .map(|block| block.id.clone());
+                let weak = cx.entity().downgrade();
+                _window.defer(cx, move |_window, cx| {
+                    let _ = weak.update(cx, |editor, cx| {
+                        editor.insert_images_after(anchor.as_deref(), None, vec![reference], cx);
+                    });
+                });
             }
             "image" => {
                 let found = self.document.blocks().iter().enumerate().find_map(|(index, block)| {
