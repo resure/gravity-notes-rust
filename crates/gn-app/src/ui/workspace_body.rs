@@ -5,14 +5,15 @@ use gpui::{Context, IntoElement, Size, div, prelude::*, px};
 use crate::app::GravityNotes;
 use crate::theme as tokens;
 
-use super::{editor_pane, folder_rail, note_list};
+use super::{editor_pane, folder_rail, note_list, panel_resizer};
 
 pub fn render(
     state: &GravityNotes,
-    _viewport: Size<gpui::Pixels>,
+    viewport: Size<gpui::Pixels>,
     cx: &mut Context<GravityNotes>,
 ) -> impl IntoElement {
     let theme = state.theme.clone();
+    let viewport_width = f32::from(viewport.width);
     let mut body = div()
         .flex_1()
         .min_h_0()
@@ -29,9 +30,23 @@ pub fn render(
             .h_full()
             .min_h_0();
         if state.rail_open {
-            sidebar = sidebar.child(folder_rail::render(state, state.rail_width, cx));
+            sidebar = sidebar
+                .child(folder_rail::render(state, state.rail_width, cx))
+                .child(panel_resizer::render(
+                    state,
+                    panel_resizer::PanelSide::Rail,
+                    viewport_width,
+                    cx,
+                ));
         }
-        sidebar = sidebar.child(note_list::render(state, state.sidebar_width, cx));
+        sidebar = sidebar
+            .child(note_list::render(state, state.sidebar_width, cx))
+            .child(panel_resizer::render(
+                state,
+                panel_resizer::PanelSide::List,
+                viewport_width,
+                cx,
+            ));
         body = body.child(sidebar);
     }
 

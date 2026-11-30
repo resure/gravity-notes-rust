@@ -22,6 +22,9 @@ use crate::storage::{
     Store, WorkspaceEntry, folder_name_from_path, load_workspaces, probe_folder, touch_workspace,
 };
 use crate::theme::{self, Accent, EditorFont, TextWidth, Theme, ThemeMode};
+use crate::editor::source_editor::{
+    SourceEditor, SourceEditorOptions, SourceEditorTheme,
+};
 use crate::ui;
 use crate::widgets::text_input::{InputStyle, TextInput};
 
@@ -117,6 +120,22 @@ pub enum DialogKind {
     ConfirmDeleteFolder { path: String },
 }
 
+/// The in-memory full-text search index (the original's `contentById` + `lowerById`).
+#[derive(Clone, Debug, Default)]
+pub struct Corpus {
+    pub content: std::collections::HashMap<String, String>,
+    pub lower: std::collections::HashMap<String, String>,
+}
+
+/// A live divider drag.
+#[derive(Clone, Copy, Debug)]
+pub struct PanelResize {
+    pub side: crate::ui::panel_resizer::PanelSide,
+    pub start_x: f32,
+    pub start_width: f32,
+    pub viewport_width: f32,
+}
+
 /// A transient message over the panes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toast {
@@ -179,6 +198,21 @@ pub struct GravityNotes {
     /// Note-visit history for ⌘⌥[ / ⌘⌥].
     pub history: Vec<String>,
     pub history_index: usize,
+    /// Full-text search corpus (bodies + lowercased bodies), loaded after the workspace snapshot.
+    pub corpus: Option<Corpus>,
+    /// An in-flight panel-divider drag (width is applied live, persisted on release).
+    pub resizing: Option<PanelResize>,
+    /// Row under the pointer, for the hover-revealed `⋯` affordances.
+    pub hovered_note: Option<String>,
+    pub hovered_folder: Option<String>,
+    /// Focus the search box once the first workspace snapshot lands (the original autofocuses it).
+    search_focus_pending: bool,
+    /// A mode switch or note open asked for keyboard focus on the (new) surface.
+    mode_focus_pending: bool,
+    /// The source-mode editor entity (recreated per note/session).
+    pub source_editor: Option<gpui::Entity<SourceEditor>>,
+    source_editor_note: Option<String>,
+    source_editor_style: Option<(EditorFont, ThemeMode, crate::prefs::AccentPref)>,
 
     // async bookkeeping (dropping a Task cancels it)
     _load_task: Option<Task<()>>,
@@ -241,6 +275,15 @@ impl GravityNotes {
             next_toast_id: 1,
             history: Vec::new(),
             history_index: 0,
+            corpus: None,
+            resizing: None,
+            hovered_note: None,
+            hovered_folder: None,
+            search_focus_pending: true,
+            mode_focus_pending: false,
+            source_editor: None,
+            source_editor_note: None,
+            source_editor_style: None,
             _load_task: None,
             _note_task: None,
             _save_task: None,
@@ -274,6 +317,8 @@ impl GravityNotes {
             caret_color: theme.text_1,
         };
         let app = cx.entity();
+        let app_submit = app.clone();
+        let app_escape = app.clone();
         cx.new(|cx| {
             TextInput::new(style, cx)
                 .placeholder("Search or create a note\u{2026}")
@@ -281,6 +326,22 @@ impl GravityNotes {
                     let text = text.to_string();
                     let _ = app.update(cx, |this, cx| {
                         this.set_search(text, cx);
+                    });
+                })
+                .on_submit(move |_window, cx| {
+                    let _ = app_submit.update(cx, |this, cx| this.submit_search(cx));
+                })
+                .on_escape(move |_window, cx| {
+                    let _ = app_escape.update(cx, |this, cx| {
+                        if !this.search.is_empty() {
+                            let input = this.search_input.clone();
+                            let _ = input.update(cx, |input, cx| input.clear(cx));
+                            this.search.clear();
+                            cx.notify();
+                        } else {
+                            this.session = None;
+                            cx.notify();
+                        }
                     });
                 })
         })
@@ -432,6 +493,7 @@ impl GravityNotes {
                         active.ready = true;
                         active.error = None;
                         this.gate = GateState::Choosing;
+                        this.load_corpus(cx);
                         // Restore the sidecar's open note when nothing is open in this window.
                         if this.session.is_none() {
                             if let Some(active_id) = this.active.as_ref().and_then(|a| a.metadata.active.clone()) {
@@ -490,15 +552,30 @@ impl GravityNotes {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(note) => {
+                        // A note whose Markdown the block model cannot represent exactly opens on
+                        // the source surface — the file is never rewritten to fit the editor.
+                        let mode = if gn_core::note_text::is_markdown_file(&note.meta.id) {
+                            let blocks = gn_core::markdown::markdown_to_blocks(&note.content);
+                            if gn_core::markdown::is_round_trip_stable(&note.content, &blocks) {
+                                EditorMode::Blocks
+                            } else {
+                                EditorMode::Source
+                            }
+                        } else {
+                            EditorMode::Source
+                        };
                         this.session = Some(NoteSession {
                             meta: note.meta.clone(),
                             content: note.content,
                             loaded: true,
                             dirty: false,
-                            mode: EditorMode::Blocks,
+                            mode,
                             base_updated_at: note.meta.updated_at.unwrap_or(0),
                             conflict: None,
                         });
+                        this.source_editor = None;
+                        this.source_editor_note = None;
+                        this.mode_focus_pending = true;
                         // Keep the title field in sync (the source of truth is the file name).
                         let title = this.session.as_ref().map(|s| s.meta.title.clone()).unwrap_or_default();
                         let input = this.title_input.clone();
@@ -542,16 +619,144 @@ impl GravityNotes {
         cx.notify();
     }
 
-    /// The notes the middle pane shows, ordered: folder scope first, then pinned-first sort.
+    /// The notes the middle pane shows. A non-empty query ranks the whole corpus by relevance
+    /// (search spans folders, like the original); otherwise the pane shows the selected folder in
+    /// pinned-first sort order.
     pub fn visible_notes(&self) -> Vec<NoteMeta> {
         let Some(active) = &self.active else {
             return Vec::new();
         };
+        if !self.search.is_empty() {
+            return self
+                .search_results()
+                .into_iter()
+                .map(|result| {
+                    let mut note = result.note;
+                    if let Some(snippet) = result.snippet {
+                        note.preview = Some(snippet);
+                    }
+                    note
+                })
+                .collect();
+        }
         let scoped: Vec<NoteMeta> = notes_in_folder(&active.notes, self.selected_folder.as_deref())
             .into_iter()
             .cloned()
             .collect();
         order_notes(scoped, &active.metadata)
+    }
+
+    /// Ranked full-text results for the current query (empty when no query or no corpus yet).
+    pub fn search_results(&self) -> Vec<gn_core::search::NoteSearchResult> {
+        let Some(active) = &self.active else {
+            return Vec::new();
+        };
+        let Some(corpus) = &self.corpus else {
+            return Vec::new();
+        };
+        gn_core::search::search_notes_in_corpus(
+            &active.notes,
+            &corpus.content,
+            &self.search,
+            Some(&corpus.lower),
+        )
+    }
+
+    /// Enter in the search box: open the top result, or create a note named after the query.
+    pub fn submit_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.search.trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+        if let Some(result) = self.search_results().into_iter().next() {
+            let id = result.note.id.clone();
+            self.clear_search(cx);
+            self.open_note(id, cx);
+            return;
+        }
+        self.create_note_from_search(query, cx);
+    }
+
+    pub fn clear_search(&mut self, cx: &mut Context<Self>) {
+        if self.search.is_empty() {
+            return;
+        }
+        self.search.clear();
+        let input = self.search_input.clone();
+        let _ = input.update(cx, |input, cx| input.clear(cx));
+        cx.notify();
+    }
+
+    /// Create a note from the search query (the nvALT "type and hit Enter" path).
+    pub fn create_note_from_search(&mut self, title: String, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let store = Arc::clone(&active.store);
+        let parent = self
+            .ui
+            .new_file_folder
+            .as_str()
+            .strip_prefix('/')
+            .map(|path| path.to_string())
+            .unwrap_or_else(|| self.selected_folder.clone().unwrap_or_default());
+        let this = cx.entity().downgrade();
+        let task = cx.background_executor().spawn(async move {
+            store.create(
+                &title,
+                &parent,
+                gn_core::note_text::MD_EXT,
+                &gn_core::types::NoteCreateOptions::default(),
+            )
+        });
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(meta) => {
+                    this.clear_search(cx);
+                    if let Some(active) = &mut this.active {
+                        let now = crate::storage::now_ms();
+                        active.metadata = gn_core::metadata::with_created_stamp(
+                            &active.metadata,
+                            &meta.id,
+                            now,
+                        );
+                    }
+                    this.load_snapshot_with_window(cx);
+                    this.open_note(meta.id, cx);
+                }
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Load every note body into the search corpus (one shot after the workspace snapshot).
+    pub fn load_corpus(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let store = Arc::clone(&active.store);
+        let this = cx.entity().downgrade();
+        let task = cx.background_executor().spawn(async move { store.get_all() });
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(notes) => {
+                    let mut corpus = Corpus::default();
+                    for note in notes {
+                        corpus
+                            .lower
+                            .insert(note.meta.id.clone(), note.content.to_lowercase());
+                        corpus.content.insert(note.meta.id, note.content);
+                    }
+                    this.corpus = Some(corpus);
+                    cx.notify();
+                }
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        })
+        .detach();
     }
 
     /// The rail's visible rows.
@@ -639,6 +844,70 @@ impl GravityNotes {
         cx.notify();
     }
 
+    // ── Panel dividers ─────────────────────────────────────────────────────────────────────
+
+    pub fn start_panel_resize(
+        &mut self,
+        side: crate::ui::panel_resizer::PanelSide,
+        x: gpui::Pixels,
+        viewport_width: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let start_width = match side {
+            crate::ui::panel_resizer::PanelSide::Rail => self.rail_width,
+            crate::ui::panel_resizer::PanelSide::List => self.sidebar_width,
+        };
+        self.resizing = Some(PanelResize {
+            side,
+            start_x: f32::from(x),
+            start_width,
+            viewport_width,
+        });
+        cx.notify();
+    }
+
+    pub fn update_panel_drag(&mut self, x: f32, cx: &mut Context<Self>) {
+        use crate::ui::panel_resizer::{EDITOR_MIN_WIDTH, PanelSide, clamp_panel_width};
+        let Some(resize) = self.resizing else {
+            return;
+        };
+        let rail = if self.rail_open { self.rail_width } else { 0.0 };
+        let max = match resize.side {
+            PanelSide::Rail => resize.viewport_width - self.sidebar_width - EDITOR_MIN_WIDTH,
+            PanelSide::List => resize.viewport_width - rail - EDITOR_MIN_WIDTH,
+        };
+        let width = clamp_panel_width(resize.start_width + (x - resize.start_x), max);
+        match resize.side {
+            PanelSide::Rail => self.rail_width = width,
+            PanelSide::List => self.sidebar_width = width,
+        }
+        cx.notify();
+    }
+
+    pub fn finish_panel_resize(&mut self, cx: &mut Context<Self>) {
+        if self.resizing.take().is_some() {
+            self.persist_ui();
+            cx.notify();
+        }
+    }
+
+    pub fn reset_panel_width(
+        &mut self,
+        side: crate::ui::panel_resizer::PanelSide,
+        cx: &mut Context<Self>,
+    ) {
+        match side {
+            crate::ui::panel_resizer::PanelSide::Rail => {
+                self.rail_width = ui::folder_rail::RAIL_DEFAULT_WIDTH
+            }
+            crate::ui::panel_resizer::PanelSide::List => {
+                self.sidebar_width = ui::note_list::SIDEBAR_DEFAULT_WIDTH
+            }
+        }
+        self.persist_ui();
+        cx.notify();
+    }
+
     // ── Appearance ──────────────────────────────────────────────────────────────────────────
 
     pub fn note_appearance(&self) -> (Option<String>, Option<String>) {
@@ -669,7 +938,7 @@ impl GravityNotes {
 
     pub fn apply_theme(&mut self, cx: &mut Context<Self>) {
         let mode = self.prefs.theme.resolve(self.system_dark);
-        let accent = self.prefs.accent.value();
+        let accent = self.effective_accent();
         self.theme = Theme::new(mode, accent)
             .with_appearance(self.editor_font(), self.text_width());
         // Text fields own their colours, so a theme/font change has to restyle them too.
@@ -697,12 +966,28 @@ impl GravityNotes {
         self.persist();
     }
 
+    /// Set the app-wide accent (workspace overrides, if any, still win).
     pub fn set_accent(&mut self, accent: Accent, cx: &mut Context<Self>) {
         self.prefs.accent = crate::prefs::AccentPref::from_value(accent);
-        self.ui.accent = self.prefs.accent;
         self.apply_theme(cx);
         self.persist();
+    }
+
+    /// Set this workspace's accent override (`None` = inherit the app accent).
+    pub fn set_workspace_accent(&mut self, accent: Option<Accent>, cx: &mut Context<Self>) {
+        self.ui.accent = accent.map(crate::prefs::AccentPref::from_value);
+        self.apply_theme(cx);
         self.persist_ui();
+    }
+
+    /// The accent actually in force (workspace override → app).
+    pub fn effective_accent(&self) -> Accent {
+        crate::prefs::effective_accent(&self.prefs, &self.ui)
+    }
+
+    /// Whether text files open as Markdown (workspace override → app setting).
+    pub fn effective_text_file_mode(&self) -> crate::prefs::TextFileModePref {
+        crate::prefs::effective_text_file_mode(&self.prefs, &self.ui)
     }
 
     pub fn set_editor_font(&mut self, font: EditorFont, cx: &mut Context<Self>) {
@@ -825,6 +1110,27 @@ impl GravityNotes {
 impl Render for GravityNotes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_title_blur(window, cx);
+        self.ensure_source_editor(window, cx);
+        if self.mode_focus_pending {
+            self.mode_focus_pending = false;
+            match self.session.as_ref().map(|session| session.mode) {
+                Some(EditorMode::Source) => {
+                    if let Some(editor) = self.source_editor.clone() {
+                        window.focus(&editor.read(cx).focus_handle(cx));
+                    }
+                }
+                Some(_) => {
+                    let title = self.title_input.clone();
+                    let _ = title.update(cx, |input, cx| input.focus(window, cx));
+                }
+                None => {}
+            }
+        }
+        if self.search_focus_pending && self.active.as_ref().is_some_and(|active| active.ready) {
+            self.search_focus_pending = false;
+            let input = self.search_input.clone();
+            let _ = input.update(cx, |input, cx| input.focus(window, cx));
+        }
         let viewport = window.viewport_size();
         let theme = self.theme.clone();
         let root = div()
@@ -873,6 +1179,37 @@ impl Render for GravityNotes {
                 .size_full()
                 .child(root)
                 .child(gpui::deferred(dialog))
+                .into_any_element();
+        }
+        if self.resizing.is_some() {
+            let this = cx.entity().downgrade();
+            root = div()
+                .size_full()
+                .child(root)
+                .child(gpui::deferred(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |_, _, window, cx| {
+                            let this_move = this.clone();
+                            window.on_mouse_event::<gpui::MouseMoveEvent>(
+                                move |event: &gpui::MouseMoveEvent, _, window, cx| {
+                                    let x = f32::from(event.position.x);
+                                    let _ = this_move
+                                        .update(cx, |this, cx| this.update_panel_drag(x, cx));
+                                },
+                            );
+                            let this_up = this.clone();
+                            window.on_mouse_event::<gpui::MouseUpEvent>(
+                                move |_event: &gpui::MouseUpEvent, _, _window, cx| {
+                                    let _ =
+                                        this_up.update(cx, |this, cx| this.finish_panel_resize(cx));
+                                },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                ))
                 .into_any_element();
         }
         if !self.toasts.is_empty() {
@@ -1027,6 +1364,7 @@ impl GravityNotes {
                     active.files = snapshot.files;
                     active.metadata = gn_core::metadata::reconcile(&metadata, &live_ids, true);
                     active.ready = true;
+                    this.load_corpus(cx);
                 }
                 cx.notify();
             });
@@ -1301,6 +1639,10 @@ impl GravityNotes {
                             }
                         }
                         this.save_state = SaveState::Saved;
+                        if let Some(corpus) = &mut this.corpus {
+                            corpus.lower.insert(id.clone(), content.to_lowercase());
+                            corpus.content.insert(id.clone(), content.clone());
+                        }
                     }
                     Err(error) if error.is_conflict() => {
                         if let Some(session) = &mut this.session {
@@ -1325,12 +1667,15 @@ impl GravityNotes {
     }
 
     pub fn set_mode(&mut self, mode: EditorMode, cx: &mut Context<Self>) {
-        if let Some(session) = &mut self.session {
-            if session.mode != mode {
-                session.mode = mode;
-                cx.notify();
-            }
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        if session.mode == mode {
+            return;
         }
+        session.mode = mode;
+        self.mode_focus_pending = true;
+        cx.notify();
     }
 
     // ── Conflict resolution ────────────────────────────────────────────────────────────────
@@ -1771,6 +2116,8 @@ impl GravityNotes {
                 self.set_search(text, cx);
             }
             "new" => self.new_note(cx),
+            "submitsearch" => self.submit_search(cx),
+            "clearsearch" => self.clear_search(cx),
             "save" => self.save_now(cx),
             "note" => {
                 let index: usize = arg.parse().unwrap_or(0);
@@ -1807,6 +2154,94 @@ impl GravityNotes {
                 self.close_overlays(cx);
             }
             _ => {}
+        }
+    }
+}
+
+
+impl GravityNotes {
+    /// The source editor's appearance for the open note (mode Source).
+    fn source_editor_options(&self) -> Option<SourceEditorOptions> {
+        let session = self.session.as_ref()?;
+        let font = self.editor_font();
+        let theme = Self::source_editor_theme(&self.theme);
+        let (markdown, mut options) = if gn_core::note_text::is_markdown_file(&session.meta.id) {
+            (true, SourceEditorOptions::source_markdown(theme::MONO_FONT))
+        } else {
+            (false, SourceEditorOptions::plain_text(
+                font.family(),
+                font.size(),
+                font.line_height(),
+            ))
+        };
+        let _ = markdown;
+        options.theme = theme;
+        options.padding_x = ui::editor_pane::EDITOR_GUTTER;
+        options.padding_top = 4.0;
+        options.padding_bottom = 210.0;
+        Some(options)
+    }
+
+    fn source_editor_theme(theme: &Theme) -> SourceEditorTheme {
+        SourceEditorTheme {
+            text_color: theme.text_1,
+            selection_color: theme.text_selection(),
+            caret_color: theme.text_1,
+            background: None,
+        }
+    }
+
+    /// Make sure the source editor exists and matches the open note + current styling.
+    pub fn ensure_source_editor(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else {
+            self.source_editor = None;
+            self.source_editor_note = None;
+            return;
+        };
+        let note_id = session.meta.id.clone();
+        let content = session.content.clone();
+        let Some(options) = self.source_editor_options() else {
+            return;
+        };
+        let style_key = (
+            self.editor_font(),
+            self.prefs.theme.resolve(self.system_dark),
+            self.prefs.accent,
+        );
+        let style_changed = self.source_editor_style.as_ref() != Some(&style_key);
+        if self.source_editor.is_none() || self.source_editor_note.as_deref() != Some(&note_id) {
+            let app = cx.entity();
+            let editor = cx.new(|cx| {
+                SourceEditor::new(
+                    content.clone(),
+                    options,
+                    move |text, _window, cx| {
+                        let _ = app.update(cx, |this, cx| this.edit_content(text, cx));
+                    },
+                    cx,
+                )
+            });
+            let focus_now = self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.mode == EditorMode::Source);
+            if focus_now {
+                window.focus(&editor.read(cx).focus_handle(cx));
+            }
+            self.source_editor = Some(editor);
+            self.source_editor_note = Some(note_id);
+            self.source_editor_style = Some(style_key);
+        } else if let Some(editor) = &self.source_editor {
+            let editor = editor.clone();
+            let _ = editor.update(cx, |editor, cx| {
+                if editor.text() != content {
+                    editor.set_text(content.clone(), cx);
+                }
+                if style_changed {
+                    editor.set_options(options, cx);
+                }
+            });
+            self.source_editor_style = Some(style_key);
         }
     }
 }

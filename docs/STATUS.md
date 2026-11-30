@@ -1,4 +1,4 @@
-# Port status — end of day 1
+# Port status — day 2
 
 ## Done
 
@@ -34,6 +34,39 @@
   `scripts/gen_icons.py` (SVG path parser + arc→cubic + round-cap emulation, exact geometry; H1–H6
   digits baked from Inter SemiBold because the original uses the system font).
 - `crates/gn-app/src/fonts.rs`: PT Serif (regular/italic/bold/bold-italic) embedded and registered.
+
+## Day 2 progress (ongoing)
+
+- **Editor loop is live**: editable title (blur/Enter renames via `store.rename`, collisions revert +
+  toast), debounced autosave (600ms, generation-guarded) through `NoteStore::save` with the
+  mtime baseline, save-state on the orb, conflict banner with Reload / Keep mine / Save as copy /
+  Discard, note-edit modes (Blocks / Source / Preview), note-visit history (⌘⌥[ / ⌘⌥]), and a
+  round-trip guard: a note whose Markdown the block model can't reproduce opens on the source
+  surface, exactly like the original.
+- **Source mode** uses the new `editor::source_editor` widget (multi-line, IME, selection, undo,
+  Markdown list continuation, 10k-line notes) at `--font-mono` 14/22.4; SF Mono resolves through
+  the loaded system face exactly like Chrome's `ui-monospace`.
+- **Read-only preview** (`ui::preview`) renders every block kind of the YFM/CommonMark preview with
+  the theme's reading rhythm; wired for Preview mode and (temporarily) Blocks mode until the block
+  editor lands.
+- **Search** is real: a corpus loaded after the first snapshot (`contentById`/`lowerById`), ranked
+  results with snippets in the list, Enter opens the top result or creates a note named after the
+  query (nvALT behaviour).
+- **Chrome**: hover-revealed row `⋯`, pinned indicators, 324/236 panel metrics corrected against
+  the web build, zero-width draggable panel dividers with persisted widths + double-click reset,
+  rounded window corners (transparent window background), search autofocus, toast stack,
+  app-level actions + key bindings (⌘L/N/\/⇧\/, ⌘,/⌘/, ⌘⇧P, ⌘⇧;, ⌘S, Esc ladder, ↑↓jk, ⌘⌥[/], F2, ⌘D,
+  ⌘⇧⌫, ⌘⇧T).
+- **Menus** (`ui::menu_render` + `ui::menus`), **dialogs** (`ui::dialogs`: Settings, Shortcuts, About,
+  Trash, Attachments, Move-to, Icon picker, Workspace switcher) and the **block editor**
+  (`ui::block_editor`, pass 1) are being implemented by parallel agents in this same tree.
+- **Verification tooling**: `scripts/capture-app.sh` / `scripts/debug-shot.sh` capture the live
+  native window by CGWindow id (works while occluded); `GN_DEBUG=cmd,cmd,...` drives the app from
+  the CLI (theme, mode, dialog:*, menu:*, search:*, new, save, append, note:N, sort:*, sidebar,
+  rail, font:*, width:*, esc) so every surface can be screenshotted deterministically;
+  `scripts/make-demo-vault.sh` recreates the demo notes; `/tmp/web/*.png` holds the authoritative
+  captures of the real web build at 1100x740@2x (default/source/preview/menus/settings/rail/search)
+  and `/tmp/pw/{capture,suite,metrics}.mjs` reproduces them via Playwright.
 
 ## Verification available now
 

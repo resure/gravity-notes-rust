@@ -5,6 +5,7 @@
 //! Markdown block model and pixel-for-pixel Sol design.
 
 mod actions;
+mod editor;
 mod app;
 mod assets;
 mod fonts;
@@ -109,7 +110,7 @@ fn main() {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_background: WindowBackgroundAppearance::Opaque,
+            window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {

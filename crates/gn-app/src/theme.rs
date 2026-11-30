@@ -231,7 +231,9 @@ impl TextWidth {
 
 pub const UI_FONT: &str = ".SystemUIFont";
 pub const SERIF_FONT: &str = "PT Serif";
-pub const MONO_FONT: &str = "SF Mono";
+/// The monospace family Chrome resolves `ui-monospace` to on macOS ("SF Mono"). CoreText exposes
+/// it under its hidden system family name; plain "SF Mono" silently falls back to Helvetica.
+pub const MONO_FONT: &str = ".SF NS Mono";
 
 /// CSS `:root` radii.
 pub const R_XS: f32 = 4.0;

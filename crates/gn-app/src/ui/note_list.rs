@@ -59,6 +59,11 @@ pub fn render(
     let list_theme = theme.clone();
     let list_entity = cx.entity();
     let pinned_for_rows = pinned.clone();
+    let hovered = state.hovered_note.clone();
+    let menu_note = match &state.open_menu {
+        Some(crate::app::MenuKind::NoteRow(id)) => Some(id.clone()),
+        _ => None,
+    };
     let list = uniform_list(
         "note-list-rows",
         notes.len(),
@@ -70,11 +75,14 @@ pub fn render(
                 };
                 let selected = open_id.as_deref() == Some(note.id.as_str());
                 let is_pinned = pinned_for_rows.contains(&note.id);
+                let show_actions = hovered.as_deref() == Some(note.id.as_str())
+                    || menu_note.as_deref() == Some(note.id.as_str());
                 let row = row(
                     &list_theme,
                     note,
                     selected,
                     is_pinned,
+                    show_actions,
                     show_folder,
                     row_height,
                 );
@@ -96,7 +104,28 @@ pub fn render(
                                 );
                             });
                         },
-                    ),
+                    )
+                    .on_hover({
+                        let hover_entity = list_entity.clone();
+                        let hover_id = note.id.clone();
+                        move |hovered: &bool, _window, cx| {
+                            let hovered = *hovered;
+                            hover_entity.update(cx, |this, cx| {
+                                let changed = if hovered {
+                                    this.hovered_note = Some(hover_id.clone());
+                                    true
+                                } else if this.hovered_note.as_deref() == Some(hover_id.as_str()) {
+                                    this.hovered_note = None;
+                                    true
+                                } else {
+                                    false
+                                };
+                                if changed {
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }),
                 );
             }
             rows
@@ -136,8 +165,8 @@ fn folders_toggle(
         .flex()
         .items_center()
         .justify_center()
-        .w(px(24.0))
-        .h(px(24.0))
+        .w(px(26.0))
+        .h(px(26.0))
         .rounded(px(tokens::R_SM))
         .cursor_pointer()
         .when(selected, |this| this.bg(t.bg_selected))
@@ -210,6 +239,7 @@ fn row(
     note: &gn_core::types::NoteMeta,
     selected: bool,
     pinned: bool,
+    show_actions: bool,
     show_folder: bool,
     row_height: f32,
 ) -> gpui::Stateful<gpui::Div> {
@@ -232,7 +262,7 @@ fn row(
                 .gap(px(6.0))
                 .min_w_0()
                 .when(pinned, |this| {
-                    this.child(glyph("pin", 13.0, t.accent))
+                    this.child(glyph("pin", 12.0, t.accent))
                 })
                 .child(
                     div()
@@ -250,7 +280,7 @@ fn row(
                         .flex_none()
                         .flex()
                         .items_center()
-                        .opacity(0.0)
+                        .opacity(if show_actions { 1.0 } else { 0.0 })
                         .child(glyph("dots", 16.0, t.text_2)),
                 ),
         )

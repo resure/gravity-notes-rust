@@ -176,6 +176,8 @@ pub struct AppPrefs {
     pub show_toolbar: bool,
     pub show_note_icons: bool,
     pub check_spelling: bool,
+    /// Settings › Editor › "Open text files as" (app-wide default; a workspace may override).
+    pub text_file_mode: TextFileModePref,
     /// Workspace restored on launch (the original's `loadLastActiveId`).
     pub last_active_workspace: Option<String>,
 }
@@ -190,6 +192,7 @@ impl Default for AppPrefs {
             show_toolbar: false,
             show_note_icons: false,
             check_spelling: false,
+            text_file_mode: TextFileModePref::Default,
             last_active_workspace: None,
         }
     }
@@ -209,7 +212,9 @@ pub struct WorkspaceUiState {
     /// Per-workspace appearance overrides ("default" = inherit the app value).
     pub editor_font: FontPref,
     pub text_width: WidthPref,
-    pub accent: AccentPref,
+    /// `None` inherits the app accent (the original's "Default" option in this-workspace settings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<AccentPref>,
     /// New-file destination: empty = current folder, "/" = workspace root, else a folder path.
     pub new_file_folder: String,
     /// Settings › Editor › "Open text files as markdown" (`default` = app setting).
@@ -236,7 +241,7 @@ impl Default for WorkspaceUiState {
             expanded_folders: Vec::new(),
             editor_font: FontPref::Default,
             text_width: WidthPref::Default,
-            accent: AccentPref::Amber,
+            accent: None,
             new_file_folder: String::new(),
             text_file_mode: TextFileModePref::Default,
         }
@@ -313,11 +318,16 @@ pub fn effective_text_width(
         .unwrap_or(TextWidth::Normal)
 }
 
-/// Resolve the effective accent: workspace → app (accent always takes a concrete value).
+/// Resolve the effective accent: workspace override → app accent (which is always concrete).
 pub fn effective_accent(prefs: &AppPrefs, workspace: &WorkspaceUiState) -> Accent {
-    match workspace.accent {
-        AccentPref::Amber if prefs.accent != AccentPref::Amber => prefs.accent.value(),
-        other => other.value(),
+    workspace.accent.unwrap_or(prefs.accent).value()
+}
+
+/// Resolve whether text files open as Markdown: workspace override → app setting.
+pub fn effective_text_file_mode(prefs: &AppPrefs, workspace: &WorkspaceUiState) -> TextFileModePref {
+    match workspace.text_file_mode {
+        TextFileModePref::Default => prefs.text_file_mode,
+        mode => mode,
     }
 }
 
@@ -357,6 +367,7 @@ mod tests {
         prefs.editor_font = FontPref::Mono;
         let mut ui = WorkspaceUiState::default();
         assert_eq!(effective_editor_font(&prefs, &ui, None), EditorFont::Mono);
+        assert_eq!(effective_accent(&prefs, &ui), Accent::Amber);
         ui.editor_font = FontPref::Serif;
         assert_eq!(effective_editor_font(&prefs, &ui, None), EditorFont::Serif);
         assert_eq!(

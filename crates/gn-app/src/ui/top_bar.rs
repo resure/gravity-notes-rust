@@ -70,7 +70,7 @@ fn pane_toggle(
         .justify_center()
         .w(px(26.0))
         .h(px(26.0))
-        .ml(px(4.0))
+        .ml(px(2.0))
         .rounded(px(tokens::R_SM))
         .cursor_pointer()
         .when(panel_open, |this| this.bg(t.bg_selected))

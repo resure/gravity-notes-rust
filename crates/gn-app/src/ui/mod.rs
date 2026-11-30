@@ -8,5 +8,7 @@ pub mod glyph;
 pub mod inline;
 pub mod menu_render;
 pub mod note_list;
+pub mod panel_resizer;
+pub mod preview;
 pub mod top_bar;
 pub mod workspace_body;

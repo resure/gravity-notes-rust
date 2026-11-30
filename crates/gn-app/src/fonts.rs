@@ -44,9 +44,23 @@ static FACES: [&[u8]; 4] = [REGULAR, ITALIC, BOLD, BOLD_ITALIC];
 /// A registration failure is not fatal: the serif editor font then falls back down its stack
 /// (`georgia`/`Times New Roman`) exactly like a browser whose font failed to load.
 pub fn load(cx: &mut App) {
-    let fonts: Vec<Cow<'static, [u8]>> = FACES.iter().map(|face| Cow::Borrowed(*face)).collect();
+    let mut fonts: Vec<Cow<'static, [u8]>> =
+        FACES.iter().map(|face| Cow::Borrowed(*face)).collect();
+    // The UI monospace face is macOS's hidden system SF Mono family (`/System/Library/Fonts/
+    // SFNSMono.ttf`). CoreText exposes it by name to an app, but gpui's font collection cannot
+    // enumerate hidden system families, so load the faces into the in-memory source: then
+    // `theme::MONO_FONT` (".SF NS Mono") resolves exactly like `ui-monospace` does in Chrome.
+    // Missing files are not fatal — the family then falls back to the CSS stack's next entries.
+    for path in [
+        "/System/Library/Fonts/SFNSMono.ttf",
+        "/System/Library/Fonts/SFNSMonoItalic.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.push(Cow::Owned(bytes));
+        }
+    }
     if let Err(error) = cx.text_system().add_fonts(fonts) {
-        eprintln!("gravity-notes: could not register the bundled PT Serif faces: {error}");
+        eprintln!("gravity-notes: could not register the bundled fonts: {error}");
     }
 }
 
