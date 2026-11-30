@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    App, AsyncApp, Context, Entity, IntoElement, Render, SharedString, Task, WeakEntity, Window,
-    WindowAppearance, div, prelude::*, px,
+    App, AsyncApp, Context, Entity, Focusable as _, IntoElement, Render, SharedString, Task,
+    WeakEntity, Window, WindowAppearance, div, prelude::*, px,
 };
 
 use gn_core::metadata::order_notes;
@@ -39,6 +39,13 @@ impl Default for EditorMode {
     }
 }
 
+/// Why autosave is paused: the file changed (or vanished) underneath the editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConflictKind {
+    ChangedOnDisk,
+    Deleted,
+}
+
 /// The open note's live session.
 pub struct NoteSession {
     pub meta: NoteMeta,
@@ -49,8 +56,8 @@ pub struct NoteSession {
     pub mode: EditorMode,
     /// mtime the save baseline was taken at (optimistic concurrency).
     pub base_updated_at: i64,
-    /// Set when a save was refused because the file changed underneath us.
-    pub conflict: Option<String>,
+    /// Set when a save was refused because the file changed underneath us; autosave pauses.
+    pub conflict: Option<ConflictKind>,
 }
 
 /// One open folder plus everything its panes render.
@@ -81,6 +88,52 @@ pub enum GateState {
     Error(String),
 }
 
+/// Which popup menu is open, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuKind {
+    /// The orb's app-wide menu (workspaces, export/import, theme, settings, …).
+    Orb,
+    /// The note list's sort picker.
+    Sort,
+    /// The top bar's note `⋯` menu (appearance strips + file actions).
+    NoteActions,
+    /// A rail row's context menu.
+    RailRow(String),
+    /// A note list row's `⋯` menu.
+    NoteRow(String),
+}
+
+/// Which modal dialog is open, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DialogKind {
+    Settings,
+    Shortcuts,
+    About,
+    Trash,
+    Attachments,
+    WorkspaceSwitcher,
+    MoveTo { note_id: String },
+    IconPicker { note_id: String },
+    ConfirmDeleteFolder { path: String },
+}
+
+/// A transient message over the panes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    pub id: u64,
+    pub message: String,
+}
+
+/// The orb's save indicator.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum SaveState {
+    #[default]
+    Saved,
+    Saving,
+    Error(String),
+    Conflict,
+}
+
 /// Root state for one window.
 pub struct GravityNotes {
     // Appearance
@@ -97,6 +150,11 @@ pub struct GravityNotes {
 
     // Navigation
     pub search_input: Entity<TextInput>,
+    /// The note title field (commits a rename on blur/Enter).
+    pub title_input: Entity<TextInput>,
+    title_blur: Option<gpui::Subscription>,
+    /// Bumped on every edit; a debounced save only lands if its generation is still current.
+    save_generation: u64,
     pub search: String,
     pub selected_folder: Option<String>,
     pub expanded_folders: Vec<String>,
@@ -109,9 +167,23 @@ pub struct GravityNotes {
     pub session: Option<NoteSession>,
     pub scrolling_to_open: bool,
 
+    /// The open popup menu, if any (rendered as a deferred overlay).
+    pub open_menu: Option<MenuKind>,
+    /// The open modal dialog, if any.
+    pub open_dialog: Option<DialogKind>,
+    /// Autosave / conflict state carried by the orb.
+    pub save_state: SaveState,
+    /// Toasts (errors and notices) shown over the panes.
+    pub toasts: Vec<Toast>,
+    next_toast_id: u64,
+    /// Note-visit history for ⌘⌥[ / ⌘⌥].
+    pub history: Vec<String>,
+    pub history_index: usize,
+
     // async bookkeeping (dropping a Task cancels it)
     _load_task: Option<Task<()>>,
     _note_task: Option<Task<()>>,
+    _save_task: Option<Task<()>>,
 }
 
 impl GravityNotes {
@@ -127,6 +199,7 @@ impl GravityNotes {
         let theme = Theme::new(mode, accent);
         let workspaces = load_workspaces();
         let search_input = Self::make_search_input(&theme, cx);
+        let title_input = Self::make_title_input(&theme, prefs.editor_font, cx);
 
         let last = persisted
             .prefs
@@ -149,6 +222,9 @@ impl GravityNotes {
             },
             ui: WorkspaceUiState::default(),
             search_input,
+            title_input,
+            title_blur: None,
+            save_generation: 0,
             search: String::new(),
             selected_folder: None,
             expanded_folders: Vec::new(),
@@ -158,8 +234,16 @@ impl GravityNotes {
             sidebar_collapsed: false,
             session: None,
             scrolling_to_open: false,
+            open_menu: None,
+            open_dialog: None,
+            save_state: SaveState::Saved,
+            toasts: Vec::new(),
+            next_toast_id: 1,
+            history: Vec::new(),
+            history_index: 0,
             _load_task: None,
             _note_task: None,
+            _save_task: None,
         };
         if let Some(id) = last {
             if let Some(entry) = this.workspaces.iter().find(|entry| entry.id == id).cloned() {
@@ -181,6 +265,7 @@ impl GravityNotes {
     fn make_search_input(theme: &Theme, cx: &mut Context<Self>) -> Entity<TextInput> {
         let style = InputStyle {
             font_family: theme::UI_FONT.into(),
+            font_weight: gpui::FontWeight::NORMAL,
             font_size: 12.5,
             line_height: 18.0,
             text_color: theme.text_1,
@@ -196,6 +281,55 @@ impl GravityNotes {
                     let text = text.to_string();
                     let _ = app.update(cx, |this, cx| {
                         this.set_search(text, cx);
+                    });
+                })
+        })
+    }
+
+    fn make_title_input(
+        theme: &Theme,
+        font_pref: FontPref,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextInput> {
+        let serif = font_pref == FontPref::Serif;
+        let style = InputStyle {
+            font_family: if serif {
+                theme::SERIF_FONT.into()
+            } else {
+                theme::UI_FONT.into()
+            },
+            font_weight: if serif {
+                gpui::FontWeight::NORMAL
+            } else {
+                gpui::FontWeight::SEMIBOLD
+            },
+            font_size: theme::FS_H1,
+            line_height: theme::LH_H1,
+            text_color: theme.text_1,
+            placeholder_color: theme.text_4,
+            selection_color: theme.text_selection(),
+            caret_color: theme.text_1,
+        };
+        let app = cx.entity();
+        let app2 = app.clone();
+        cx.new(|cx| {
+            TextInput::new(style, cx)
+                .placeholder("Untitled")
+                .on_submit(move |window, cx| {
+                    let _ = app.update(cx, |this, cx| {
+                        this.commit_title_and_focus_body(window, cx)
+                    });
+                })
+                .on_escape(move |_window, cx| {
+                    let _ = app2.update(cx, |this, cx| {
+                        let title = this
+                            .session
+                            .as_ref()
+                            .map(|s| s.meta.title.clone())
+                            .unwrap_or_default();
+                        let input = this.title_input.clone();
+                        let _ = input.update(cx, |input, cx| input.set_text(title, cx));
+                        cx.notify();
                     });
                 })
         })
@@ -337,6 +471,14 @@ impl GravityNotes {
         let Some(active) = &self.active else {
             return;
         };
+        if self.history.get(self.history_index) != Some(&id) {
+            self.history.truncate(self.history_index + 1);
+            self.history.push(id.clone());
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
+            self.history_index = self.history.len().saturating_sub(1);
+        }
         let store = Arc::clone(&active.store);
         let id_for_task = id.clone();
         let task = cx
@@ -357,6 +499,11 @@ impl GravityNotes {
                             base_updated_at: note.meta.updated_at.unwrap_or(0),
                             conflict: None,
                         });
+                        // Keep the title field in sync (the source of truth is the file name).
+                        let title = this.session.as_ref().map(|s| s.meta.title.clone()).unwrap_or_default();
+                        let input = this.title_input.clone();
+                        let _ = input.update(cx, |input, cx| input.set_text(title, cx));
+                        this.save_state = SaveState::Saved;
                         this.set_active_note_metadata(Some(&note.meta.id), cx);
                     }
                     Err(error) => {
@@ -371,7 +518,7 @@ impl GravityNotes {
         self._note_task = Some(task);
     }
 
-    fn set_active_note_metadata(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+    pub(crate) fn set_active_note_metadata(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
         let Some(active) = &mut self.active else {
             return;
         };
@@ -525,6 +672,22 @@ impl GravityNotes {
         let accent = self.prefs.accent.value();
         self.theme = Theme::new(mode, accent)
             .with_appearance(self.editor_font(), self.text_width());
+        // Text fields own their colours, so a theme/font change has to restyle them too.
+        let title_style = self.title_style();
+        let title = self.title_input.clone();
+        let _ = title.update(cx, |input, cx| input.set_style(title_style, cx));
+        let search_style = InputStyle {
+            font_family: theme::UI_FONT.into(),
+            font_weight: gpui::FontWeight::NORMAL,
+            font_size: 12.5,
+            line_height: 18.0,
+            text_color: self.theme.text_1,
+            placeholder_color: self.theme.text_3,
+            selection_color: self.theme.text_selection(),
+            caret_color: self.theme.text_1,
+        };
+        let search = self.search_input.clone();
+        let _ = search.update(cx, |input, cx| input.set_style(search_style, cx));
         cx.notify();
     }
 
@@ -661,6 +824,7 @@ impl GravityNotes {
 
 impl Render for GravityNotes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_title_blur(window, cx);
         let viewport = window.viewport_size();
         let theme = self.theme.clone();
         let root = div()
@@ -671,14 +835,67 @@ impl Render for GravityNotes {
             .text_color(theme.text_1)
             .font_family(theme::UI_FONT)
             .text_size(px(theme::FS_UI))
-            .line_height(px(theme::LH_UI));
+            .line_height(px(theme::LH_UI))
+            .on_action(cx.listener(|this, _: &crate::actions::FocusSearch, window, cx| this.on_focus_search(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::NewNote, window, cx| this.on_new_note(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::ToggleSidebar, window, cx| this.on_toggle_sidebar(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::ToggleRail, window, cx| this.on_toggle_rail(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::PeekSidebar, window, cx| this.on_peek_sidebar(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::OpenSettings, window, cx| this.on_open_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::OpenShortcuts, window, cx| this.on_open_shortcuts(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::OpenWorkspaces, window, cx| this.on_open_workspaces(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::OpenNoteAppearance, window, cx| this.on_open_note_appearance(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::TogglePreview, window, cx| this.on_toggle_preview(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::ToggleSourceMode, window, cx| this.on_toggle_source(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::SaveNote, window, cx| this.on_save(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::Escape, window, cx| this.on_escape(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::SelectNextNote, window, cx| this.on_select_next(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::SelectPrevNote, window, cx| this.on_select_prev(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::HistoryBack, window, cx| this.on_history_back(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::HistoryForward, window, cx| this.on_history_forward(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::RenameNote, window, cx| this.on_rename_note(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::DuplicateNote, window, cx| this.on_duplicate_note(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::TrashNote, window, cx| this.on_trash_note(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::ToggleTheme, window, cx| this.on_toggle_theme(window, cx)));
 
-        match &self.active {
+        let mut root: gpui::AnyElement = match &self.active {
             Some(active) if active.ready => root
                 .child(ui::top_bar::render(self, viewport, cx))
-                .child(ui::workspace_body::render(self, viewport, cx)),
-            Some(_) | None => root.child(ui::folder_gate::render(self, cx)),
+                .child(ui::workspace_body::render(self, viewport, cx))
+                .into_any_element(),
+            Some(_) | None => root.child(ui::folder_gate::render(self, cx)).into_any_element(),
+        };
+        if let Some(menu) = ui::menu_render::render(self, viewport, cx) {
+            root = div().size_full().child(root).child(gpui::deferred(menu)).into_any_element();
         }
+        if let Some(dialog) = ui::dialogs::render(self, viewport, cx) {
+            root = div()
+                .size_full()
+                .child(root)
+                .child(gpui::deferred(dialog))
+                .into_any_element();
+        }
+        if !self.toasts.is_empty() {
+            let theme = self.theme.clone();
+            let mut stack = div()
+                .absolute()
+                .left(px(18.0))
+                .bottom(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0));
+            let mut toasts: Vec<_> = self.toasts.clone();
+            toasts.reverse();
+            for toast in toasts {
+                stack = stack.child(toast_card(&theme, &toast));
+            }
+            root = div()
+                .size_full()
+                .child(root)
+                .child(gpui::deferred(stack))
+                .into_any_element();
+        }
+        root
     }
 }
 
@@ -819,9 +1036,777 @@ impl GravityNotes {
 }
 
 impl GravityNotes {
-    /// The orb's menu: workspace recents plus the app-wide actions. The popup itself lands with the
-    /// menu system; until then the orb is inert.
+    /// The orb's menu: workspace recents plus the app-wide actions.
     pub fn toggle_orb_menu(&mut self, cx: &mut Context<Self>) {
-        let _ = cx;
+        self.toggle_menu(MenuKind::Orb, cx);
+    }
+}
+
+
+impl GravityNotes {
+    pub fn open_menu(&mut self, kind: MenuKind, cx: &mut Context<Self>) {
+        self.open_dialog = None;
+        self.open_menu = Some(kind);
+        cx.notify();
+    }
+
+    pub fn toggle_menu(&mut self, kind: MenuKind, cx: &mut Context<Self>) {
+        if self.open_menu.as_ref() == Some(&kind) {
+            self.open_menu = None;
+        } else {
+            self.open_dialog = None;
+            self.open_menu = Some(kind);
+        }
+        cx.notify();
+    }
+
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.open_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn open_dialog(&mut self, kind: DialogKind, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.open_dialog = Some(kind);
+        cx.notify();
+    }
+
+    pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.open_dialog.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        let changed = self.open_menu.take().is_some() | self.open_dialog.take().is_some();
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.push(Toast {
+            id,
+            message: message.into(),
+        });
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(4200));
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.toasts.retain(|toast| toast.id != id);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.toasts.retain(|toast| toast.id != id);
+        cx.notify();
+    }
+}
+
+
+impl GravityNotes {
+    /// The title field's typography follows the note's editor font.
+    pub fn title_style(&self) -> InputStyle {
+        let font = self.editor_font();
+        InputStyle {
+            font_family: font.family(),
+            font_weight: if font == EditorFont::Serif {
+                gpui::FontWeight::NORMAL
+            } else {
+                gpui::FontWeight::SEMIBOLD
+            },
+            font_size: theme::FS_H1,
+            line_height: theme::LH_H1,
+            text_color: self.theme.text_1,
+            placeholder_color: self.theme.text_4,
+            selection_color: self.theme.text_selection(),
+            caret_color: self.theme.text_1,
+        }
+    }
+
+    /// Register the title field's blur→rename subscription once per window.
+    pub fn ensure_title_blur(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.title_blur.is_some() {
+            return;
+        }
+        let handle = self.title_input.read(cx).focus_handle(cx);
+        self.title_blur = Some(cx.on_blur(&handle, window, |this, _window, cx| {
+            this.commit_title(cx);
+        }));
+    }
+
+    /// Enter in the title: commit the rename, then hand focus to the body.
+    pub fn commit_title_and_focus_body(
+        &mut self,
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_title(cx);
+    }
+
+    /// Commit the title field as a file rename.
+    pub fn commit_title(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let draft = self.title_input.read(cx).content().trim().to_string();
+        let current = session.meta.title.clone();
+        if draft == current {
+            return;
+        }
+        if draft.is_empty() {
+            let input = self.title_input.clone();
+            let _ = input.update(cx, |input, cx| input.set_text(current, cx));
+            return;
+        }
+        let Some(active) = &self.active else {
+            return;
+        };
+        let store = Arc::clone(&active.store);
+        let old_id = session.meta.id.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { store.rename(&old_id, &draft) });
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(meta) => {
+                    let old_id = this.session.as_ref().map(|s| s.meta.id.clone());
+                    if let Some(session) = &mut this.session {
+                        session.meta = meta.clone();
+                    }
+                    if let (Some(old_id), Some(active)) = (old_id.clone(), this.active.as_mut()) {
+                        if old_id != meta.id {
+                            active.metadata = gn_core::metadata::with_renamed(
+                                &active.metadata,
+                                &old_id,
+                                &meta.id,
+                            );
+                        }
+                    }
+                    let input = this.title_input.clone();
+                    let title = meta.title.clone();
+                    let _ = input.update(cx, |input, cx| input.set_text(title, cx));
+                    this.load_snapshot_with_window(cx);
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.toast(error.to_string(), cx);
+                    let title = this
+                        .session
+                        .as_ref()
+                        .map(|s| s.meta.title.clone())
+                        .unwrap_or_default();
+                    let input = this.title_input.clone();
+                    let _ = input.update(cx, |input, cx| input.set_text(title, cx));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Called by the editor on every keystroke: mark dirty, debounce a save.
+    pub fn edit_content(&mut self, content: String, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        if session.content == content {
+            return;
+        }
+        session.content = content;
+        session.dirty = true;
+        if session.conflict.is_none() {
+            self.save_state = SaveState::Saving;
+            self.schedule_save(cx);
+        }
+        cx.notify();
+    }
+
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        self.save_generation = self.save_generation.wrapping_add(1);
+        let generation = self.save_generation;
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let timer = cx.background_executor().timer(std::time::Duration::from_millis(600));
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.save_generation == generation && this.session.as_ref().is_some_and(|s| s.dirty)
+                {
+                    this.save_now(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Save the open session immediately (autosave flush, ⌘S, conflict resolution).
+    pub fn save_now(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let Some(session) = &self.session else {
+            return;
+        };
+        if session.conflict.is_some() {
+            return;
+        }
+        let store = Arc::clone(&active.store);
+        let id = session.meta.id.clone();
+        let content = session.content.clone();
+        let base = session.base_updated_at;
+        let canonical = match gn_core::note_text::write_note_content(&id, &content) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                self.save_state = SaveState::Error(error);
+                return;
+            }
+        };
+        self.save_state = SaveState::Saving;
+        let id_for_task = id.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { store.save(&id_for_task, &canonical, base) });
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(meta) => {
+                        if let Some(session) = &mut this.session {
+                            if session.meta.id == id {
+                                session.base_updated_at = meta.updated_at.unwrap_or(0);
+                                session.meta = meta.clone();
+                                if session.content == content {
+                                    session.dirty = false;
+                                }
+                            }
+                        }
+                        if let Some(active) = &mut this.active {
+                            if let Some(row) = active.notes.iter_mut().find(|note| note.id == id) {
+                                row.updated_at = meta.updated_at;
+                                row.preview = Some(gn_core::note_text::preview_for_file(
+                                    &id, &content,
+                                ));
+                            }
+                        }
+                        this.save_state = SaveState::Saved;
+                    }
+                    Err(error) if error.is_conflict() => {
+                        if let Some(session) = &mut this.session {
+                            session.conflict = Some(ConflictKind::ChangedOnDisk);
+                        }
+                        this.save_state = SaveState::Conflict;
+                    }
+                    Err(error) if error.is_not_found() => {
+                        if let Some(session) = &mut this.session {
+                            session.conflict = Some(ConflictKind::Deleted);
+                        }
+                        this.save_state = SaveState::Conflict;
+                    }
+                    Err(error) => {
+                        this.save_state = SaveState::Error(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_mode(&mut self, mode: EditorMode, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.session {
+            if session.mode != mode {
+                session.mode = mode;
+                cx.notify();
+            }
+        }
+    }
+
+    // ── Conflict resolution ────────────────────────────────────────────────────────────────
+
+    /// Replace the buffer with the disk version (discard local edits).
+    pub fn reload_note_from_disk(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.session.as_ref().map(|s| s.meta.id.clone()) else {
+            return;
+        };
+        self.open_note(id, cx);
+    }
+
+    /// Overwrite the disk version with the local buffer.
+    pub fn keep_mine(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let Some(session) = &self.session else {
+            return;
+        };
+        let store = Arc::clone(&active.store);
+        let id = session.meta.id.clone();
+        let task = cx.background_executor().spawn(async move { store.stat(&id) });
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some(mtime)) => {
+                    if let Some(session) = &mut this.session {
+                        session.conflict = None;
+                        session.base_updated_at = mtime;
+                    }
+                    this.save_now(cx);
+                }
+                Ok(None) => this.save_as_copy(cx),
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Save the local buffer as a new note next to the conflicted one.
+    pub fn save_as_copy(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let Some(session) = &self.session else {
+            return;
+        };
+        let store = Arc::clone(&active.store);
+        let title = format!("{} (conflict copy)", session.meta.title);
+        let parent = gn_core::note_text::dirname(&session.meta.id).to_string();
+        let content = session.content.clone();
+        let this = cx.entity().downgrade();
+        let saved = cx.background_executor().spawn(async move {
+            let meta = store.create(
+                &title,
+                &parent,
+                gn_core::note_text::MD_EXT,
+                &gn_core::types::NoteCreateOptions::default(),
+            )?;
+            store.save(&meta.id, &content, 0)?;
+            Ok::<_, gn_core::storage::StoreError>(meta.id)
+        });
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = saved.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(id) => {
+                    this.load_snapshot_with_window(cx);
+                    this.open_note(id, cx);
+                }
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Discard the local buffer and step back to the (deleted) disk state.
+    pub fn discard_conflicted_note(&mut self, cx: &mut Context<Self>) {
+        self.session = None;
+        self.set_active_note_metadata(None, cx);
+        cx.notify();
+    }
+
+    /// Text-file notes open on the source/plain surface, Markdown on the block surface.
+    pub fn default_mode_for(&self, id: &str) -> EditorMode {
+        if gn_core::note_text::is_markdown_file(id) {
+            EditorMode::Blocks
+        } else {
+            EditorMode::Source
+        }
+    }
+}
+
+// ── App-level action handlers (bound in main.rs, dispatched to the root view) ────────────────
+
+impl GravityNotes {
+    pub fn on_focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.search_input.clone();
+        let _ = input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    pub fn on_new_note(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.new_note(cx);
+    }
+
+    pub fn on_toggle_sidebar(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_sidebar(cx);
+    }
+
+    pub fn on_toggle_rail(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_rail(cx);
+    }
+
+    pub fn on_peek_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_collapsed {
+            self.sidebar_collapsed = false;
+            self.persist_ui();
+            cx.notify();
+        } else {
+            self.on_focus_search(window, cx);
+        }
+    }
+
+    pub fn on_open_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(DialogKind::Settings, cx);
+    }
+
+    pub fn on_open_shortcuts(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(DialogKind::Shortcuts, cx);
+    }
+
+    pub fn on_open_workspaces(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(DialogKind::WorkspaceSwitcher, cx);
+    }
+
+    pub fn on_open_note_appearance(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.is_some() {
+            self.toggle_menu(MenuKind::NoteActions, cx);
+        }
+    }
+
+    pub fn on_toggle_preview(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let next = if self.session.as_ref().map(|s| s.mode) == Some(EditorMode::Preview) {
+            self.session
+                .as_ref()
+                .map(|s| self.default_mode_for(&s.meta.id))
+                .unwrap_or(EditorMode::Blocks)
+        } else {
+            EditorMode::Preview
+        };
+        self.set_mode(next, cx);
+    }
+
+    pub fn on_toggle_source(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let next = match self.session.as_ref().map(|s| s.mode) {
+            Some(EditorMode::Source) => self
+                .session
+                .as_ref()
+                .map(|s| self.default_mode_for(&s.meta.id))
+                .unwrap_or(EditorMode::Blocks),
+            _ => EditorMode::Source,
+        };
+        self.set_mode(next, cx);
+    }
+
+    pub fn on_save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.save_now(cx);
+    }
+
+    /// The Esc ladder: close overlays → clear search → step back to the list → nothing.
+    pub fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_menu.is_some() || self.open_dialog.is_some() {
+            self.close_overlays(cx);
+            return;
+        }
+        if !self.search.is_empty() {
+            let input = self.search_input.clone();
+            let _ = input.update(cx, |input, cx| input.clear(cx));
+            self.search.clear();
+            cx.notify();
+            return;
+        }
+        if self.session.is_some() {
+            self.session = None;
+            self.set_active_note_metadata(None, cx);
+            let _ = window;
+            cx.notify();
+        }
+    }
+
+    fn step_note(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let notes = self.visible_notes();
+        if notes.is_empty() {
+            return;
+        }
+        let current = self
+            .session
+            .as_ref()
+            .and_then(|session| notes.iter().position(|note| note.id == session.meta.id));
+        let next = match current {
+            Some(index) => {
+                let len = notes.len() as isize;
+                (index as isize + delta).rem_euclid(len) as usize
+            }
+            None => {
+                if delta < 0 {
+                    notes.len() - 1
+                } else {
+                    0
+                }
+            }
+        };
+        if let Some(note) = notes.get(next) {
+            let id = note.id.clone();
+            self.open_note(id, cx);
+        }
+    }
+
+    pub fn on_select_next(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.step_note(1, cx);
+    }
+
+    pub fn on_select_prev(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.step_note(-1, cx);
+    }
+
+    pub fn on_history_back(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_index > 0 {
+            self.history_index -= 1;
+            if let Some(id) = self.history.get(self.history_index).cloned() {
+                self.open_note(id, cx);
+            }
+        }
+    }
+
+    pub fn on_history_forward(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_index + 1 < self.history.len() {
+            self.history_index += 1;
+            if let Some(id) = self.history.get(self.history_index).cloned() {
+                self.open_note(id, cx);
+            }
+        }
+    }
+
+    pub fn on_rename_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.title_input.clone();
+        let _ = input.update(cx, |input, cx| {
+            input.select_all(cx);
+            input.focus(window, cx);
+        });
+    }
+
+    pub fn on_duplicate_note(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let Some(session) = &self.session else {
+            return;
+        };
+        let store = Arc::clone(&active.store);
+        let title = format!("{} copy", session.meta.title);
+        let parent = gn_core::note_text::dirname(&session.meta.id).to_string();
+        let content = session.content.clone();
+        let this = cx.entity().downgrade();
+        let task = cx.background_executor().spawn(async move {
+            let meta = store.create(
+                &title,
+                &parent,
+                gn_core::note_text::MD_EXT,
+                &gn_core::types::NoteCreateOptions::default(),
+            )?;
+            store.save(&meta.id, &content, 0)?;
+            Ok::<_, gn_core::storage::StoreError>(meta.id)
+        });
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(id) => {
+                    this.load_snapshot_with_window(cx);
+                    this.open_note(id, cx);
+                }
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn trash_open_note(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let Some(session) = &self.session else {
+            return;
+        };
+        let store = Arc::clone(&active.store);
+        let id = session.meta.id.clone();
+        let title = session.meta.title.clone();
+        let original_path = gn_core::note_text::dirname(&id).to_string();
+        let this = cx.entity().downgrade();
+        let id_for_task = id.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { store.trash(&id_for_task) });
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(trash_id) => {
+                    if let Some(active) = &mut this.active {
+                        let entry = gn_core::types::TrashEntry {
+                            id: trash_id,
+                            title: title.clone(),
+                            original_path: original_path.clone(),
+                            trashed_at: crate::storage::now_ms(),
+                            ..Default::default()
+                        };
+                        active.metadata =
+                            gn_core::metadata::with_trashed(&active.metadata, &id, entry);
+                        let metadata = active.metadata.clone();
+                        let store = Arc::clone(&active.store);
+                        cx.background_executor()
+                            .spawn(async move {
+                                let _ = store.write_metadata(&metadata);
+                            })
+                            .detach();
+                    }
+                    this.session = None;
+                    this.set_active_note_metadata(None, cx);
+                    this.load_snapshot_with_window(cx);
+                    this.toast(format!("Moved \u{201c}{title}\u{201d} to Trash"), cx);
+                }
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn on_trash_note(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.trash_open_note(cx);
+    }
+
+    pub fn on_toggle_theme(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let next = match self.prefs.theme {
+            crate::prefs::ThemePref::Light => crate::prefs::ThemePref::Dark,
+            _ => crate::prefs::ThemePref::Light,
+        };
+        self.set_theme_pref(next, cx);
+    }
+}
+
+
+fn toast_card(theme: &Theme, toast: &Toast) -> impl IntoElement {
+    div()
+        .max_w(px(380.0))
+        .px(px(14.0))
+        .py(px(10.0))
+        .rounded(px(theme::R_LG))
+        .border_1()
+        .border_color(theme.line)
+        .bg(theme.bg_paper)
+        .shadow(theme.shadow_3.clone())
+        .text_size(px(theme::FS_MENU))
+        .line_height(px(theme::LH_MENU))
+        .text_color(theme.text_1)
+        .child(toast.message.clone())
+}
+
+/// Debug-harness commands (only compiled into debug builds; see `main.rs`).
+#[cfg(debug_assertions)]
+impl GravityNotes {
+    pub fn debug_apply(&mut self, command: &str, cx: &mut Context<Self>) {
+        let (verb, arg) = command.split_once(':').unwrap_or((command, ""));
+        match verb {
+            "theme" => match arg {
+                "dark" => self.set_theme_pref(crate::prefs::ThemePref::Dark, cx),
+                "light" => self.set_theme_pref(crate::prefs::ThemePref::Light, cx),
+                _ => self.set_theme_pref(crate::prefs::ThemePref::System, cx),
+            },
+            "dialog" => {
+                let kind = match arg {
+                    "settings" => DialogKind::Settings,
+                    "shortcuts" => DialogKind::Shortcuts,
+                    "about" => DialogKind::About,
+                    "trash" => DialogKind::Trash,
+                    "attachments" => DialogKind::Attachments,
+                    "workspaces" => DialogKind::WorkspaceSwitcher,
+                    "moveto" => DialogKind::MoveTo {
+                        note_id: self
+                            .session
+                            .as_ref()
+                            .map(|s| s.meta.id.clone())
+                            .unwrap_or_default(),
+                    },
+                    "iconpicker" => DialogKind::IconPicker {
+                        note_id: self
+                            .session
+                            .as_ref()
+                            .map(|s| s.meta.id.clone())
+                            .unwrap_or_default(),
+                    },
+                    _ => return,
+                };
+                self.open_dialog(kind, cx);
+            }
+            "menu" => {
+                let kind = match arg {
+                    "orb" => MenuKind::Orb,
+                    "sort" => MenuKind::Sort,
+                    "note" => MenuKind::NoteActions,
+                    "rail" => MenuKind::RailRow(
+                        self.selected_folder
+                            .clone()
+                            .or_else(|| self.folder_rows().first().map(|row| row.path.clone()))
+                            .unwrap_or_default(),
+                    ),
+                    "note-row" => MenuKind::NoteRow(
+                        self.visible_notes()
+                            .first()
+                            .map(|note| note.id.clone())
+                            .unwrap_or_default(),
+                    ),
+                    _ => return,
+                };
+                self.open_menu(kind, cx);
+            }
+            "mode" => {
+                let mode = match arg {
+                    "source" => EditorMode::Source,
+                    "preview" => EditorMode::Preview,
+                    _ => EditorMode::Blocks,
+                };
+                self.set_mode(mode, cx);
+            }
+            "search" => {
+                let text = arg.to_string();
+                let input = self.search_input.clone();
+                let _ = input.update(cx, |input, cx| input.set_text(text.clone(), cx));
+                self.set_search(text, cx);
+            }
+            "new" => self.new_note(cx),
+            "save" => self.save_now(cx),
+            "note" => {
+                let index: usize = arg.parse().unwrap_or(0);
+                if let Some(note) = self.visible_notes().get(index) {
+                    let id = note.id.clone();
+                    self.open_note(id, cx);
+                }
+            }
+            "sort" => {
+                if let Some(mode) = gn_core::types::SortMode::parse(arg) {
+                    self.set_sort_mode(mode, cx);
+                }
+            }
+            "sidebar" => self.toggle_sidebar(cx),
+            "rail" => self.toggle_rail(cx),
+            "font" => {
+                if let Some(font) = EditorFont::parse(arg) {
+                    self.set_editor_font(font, cx);
+                }
+            }
+            "width" => {
+                if let Some(width) = TextWidth::parse(arg) {
+                    self.set_text_width(width, cx);
+                }
+            }
+            "append" => {
+                if let Some(session) = &self.session {
+                    let mut content = session.content.clone();
+                    content.push_str(arg);
+                    self.edit_content(content, cx);
+                }
+            }
+            "esc" => {
+                self.close_overlays(cx);
+            }
+            _ => {}
+        }
     }
 }

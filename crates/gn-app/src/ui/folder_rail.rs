@@ -18,7 +18,11 @@ const GUIDE_WIDTH: f32 = 8.0;
 const GUIDE_GAP: f32 = 4.0;
 const CARET_WIDTH: f32 = 12.0;
 
-pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl IntoElement {
+pub fn render(
+    state: &GravityNotes,
+    width: f32,
+    cx: &mut Context<GravityNotes>,
+) -> impl IntoElement {
     let theme = state.theme.clone();
     let rows = state.folder_rows();
     let selected = state.selected_folder.clone();
@@ -35,7 +39,7 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl Into
         .py(px(6.0))
         .overflow_y_scroll()
         .child(group_label(&theme, "Library", false))
-        .child(all_notes_row(&theme, selected.is_none(), all_count, cx));
+        .child(all_notes_row(&theme, width, selected.is_none(), all_count, cx));
 
     if !rows.is_empty() {
         items = items.child(group_label(&theme, "Folders", true));
@@ -55,7 +59,7 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl Into
             .flex_none()
             .items_center()
             .gap(px(6.0))
-            .w(px(RAIL_DEFAULT_WIDTH - 16.0))
+            .w(px(width - 16.0))
             .h(px(ROW_HEIGHT))
             .mx(px(8.0))
             .px(px(8.0))
@@ -76,6 +80,16 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl Into
             .on_click(cx.listener(move |this, _, _window, cx| {
                 this.select_folder(Some(path.clone()), cx);
             }));
+        let path_for_menu = row.path.clone();
+        el = el.on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |this, _, _window, cx| {
+                this.open_menu(
+                    crate::app::MenuKind::RailRow(path_for_menu.clone()),
+                    cx,
+                );
+            }),
+        );
         for _ in 0..depth {
             el = el.child(
                 div()
@@ -152,7 +166,7 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl Into
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .w(px(RAIL_DEFAULT_WIDTH))
+        .w(px(width))
         .h_full()
         .border_r_1()
         .border_color(theme.line)
@@ -160,7 +174,7 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl Into
         .text_color(theme.text_2)
         .font_family(tokens::UI_FONT)
         .child(items)
-        .child(trash_row(&theme))
+        .child(trash_row(&theme, width))
 }
 
 fn group_label(theme: &Theme, text: &'static str, spaced: bool) -> impl IntoElement {
@@ -181,6 +195,7 @@ fn group_label(theme: &Theme, text: &'static str, spaced: bool) -> impl IntoElem
 
 fn all_notes_row(
     theme: &Theme,
+    width: f32,
     selected: bool,
     count: usize,
     cx: &mut Context<GravityNotes>,
@@ -192,7 +207,7 @@ fn all_notes_row(
         .flex_none()
         .items_center()
         .gap(px(6.0))
-        .w(px(RAIL_DEFAULT_WIDTH - 16.0))
+        .w(px(width - 16.0))
         .h(px(ROW_HEIGHT))
         .mx(px(8.0))
         .px(px(8.0))
@@ -230,7 +245,7 @@ fn all_notes_row(
         })
 }
 
-fn trash_row(theme: &Theme) -> impl IntoElement {
+fn trash_row(theme: &Theme, width: f32) -> impl IntoElement {
     let t = theme.clone();
     div()
         .flex_none()
@@ -241,7 +256,7 @@ fn trash_row(theme: &Theme) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .w(px(RAIL_DEFAULT_WIDTH - 16.0))
+                .w(px(width - 16.0))
                 .h(px(ROW_HEIGHT))
                 .mx(px(8.0))
                 .px(px(8.0))

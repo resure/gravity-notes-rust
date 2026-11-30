@@ -30,7 +30,7 @@ pub fn render(
     let orb_left = search_left - 34.0;
 
     let toggle = pane_toggle(&theme, !state.sidebar_collapsed, cx);
-    let orb = orb(&theme, cx);
+    let orb = orb(&theme, orb_left, cx);
     let search = search_field(state, &theme, search_left, search_width, cx);
     let actions = note_actions(&theme, state.session.is_some(), cx);
 
@@ -80,7 +80,11 @@ fn pane_toggle(
         .into_any_element()
 }
 
-fn orb(theme: &Theme, cx: &mut Context<GravityNotes>) -> gpui::AnyElement {
+fn orb(
+    theme: &Theme,
+    left: f32,
+    cx: &mut Context<GravityNotes>,
+) -> gpui::AnyElement {
     let t = theme.clone();
     let halo = Hsla {
         a: if t.is_dark() { 0.5 } else { 0.55 },
@@ -96,6 +100,9 @@ fn orb(theme: &Theme, cx: &mut Context<GravityNotes>) -> gpui::AnyElement {
     ]);
     div()
         .id("orb")
+        .absolute()
+        .left(px(left))
+        .top(px((TOPBAR_HEIGHT - ORB_TARGET) / 2.0))
         .flex_none()
         .flex()
         .items_center()
@@ -175,7 +182,7 @@ fn kbd_hint(theme: &Theme, key: &'static str) -> impl IntoElement {
 fn note_actions(
     theme: &Theme,
     has_note: bool,
-    _cx: &mut Context<GravityNotes>,
+    cx: &mut Context<GravityNotes>,
 ) -> gpui::AnyElement {
     let t = theme.clone();
     div()
@@ -188,7 +195,13 @@ fn note_actions(
         .h(px(26.0))
         .mr(px(10.0))
         .rounded(px(tokens::R_SM))
-        .when(has_note, |this| this.cursor_pointer())
+        .when(has_note, |this| {
+            this.cursor_pointer().on_click(cx.listener(
+                |this, _, _window, cx| {
+                    this.toggle_menu(crate::app::MenuKind::NoteActions, cx)
+                },
+            ))
+        })
         .hover(move |this| this.bg(t.bg_hover))
         .child(glyph("dots", 16.0, t.text_2))
         .into_any_element()

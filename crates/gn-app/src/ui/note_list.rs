@@ -14,7 +14,11 @@ pub const ROW_HEIGHT: f32 = 48.0;
 pub const ROW_HEIGHT_WITH_FOLDER: f32 = 64.0;
 const TOOLBAR_HEIGHT: f32 = 40.0;
 
-pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl IntoElement {
+pub fn render(
+    state: &GravityNotes,
+    width: f32,
+    cx: &mut Context<GravityNotes>,
+) -> impl IntoElement {
     let theme = state.theme.clone();
     let notes = state.visible_notes();
     // The folder line only shows where a row's folder is not implied by the rail selection:
@@ -29,6 +33,11 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl Into
         .session
         .as_ref()
         .map(|session| session.meta.id.clone());
+    let pinned: std::collections::HashSet<String> = state
+        .active
+        .as_ref()
+        .map(|active| active.metadata.pinned.iter().cloned().collect())
+        .unwrap_or_default();
     let sort_label = state.sort_mode().label();
     let empty = notes.is_empty();
 
@@ -49,6 +58,7 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl Into
 
     let list_theme = theme.clone();
     let list_entity = cx.entity();
+    let pinned_for_rows = pinned.clone();
     let list = uniform_list(
         "note-list-rows",
         notes.len(),
@@ -59,12 +69,35 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl Into
                     continue;
                 };
                 let selected = open_id.as_deref() == Some(note.id.as_str());
-                let row = row(&list_theme, note, selected, show_folder, row_height);
+                let is_pinned = pinned_for_rows.contains(&note.id);
+                let row = row(
+                    &list_theme,
+                    note,
+                    selected,
+                    is_pinned,
+                    show_folder,
+                    row_height,
+                );
                 let id = note.id.clone();
                 let entity = list_entity.clone();
-                rows.push(row.on_click(move |_, _window, cx| {
-                    entity.update(cx, |this, cx| this.open_note(id.clone(), cx));
-                }));
+                let entity_for_menu = list_entity.clone();
+                let id_for_menu = note.id.clone();
+                rows.push(
+                    row.on_click(move |_, _window, cx| {
+                        entity.update(cx, |this, cx| this.open_note(id.clone(), cx));
+                    })
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        move |_, _window, cx| {
+                            entity_for_menu.update(cx, |this, cx| {
+                                this.open_menu(
+                                    crate::app::MenuKind::NoteRow(id_for_menu.clone()),
+                                    cx,
+                                );
+                            });
+                        },
+                    ),
+                );
             }
             rows
         },
@@ -76,7 +109,7 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl Into
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .w(px(SIDEBAR_DEFAULT_WIDTH))
+        .w(px(width))
         .h_full()
         .border_r_1()
         .border_color(theme.line)
@@ -140,14 +173,7 @@ fn sort_button(
         )
         .child(glyph("chevron-down", 12.0, t.text_3))
         .on_click(cx.listener(|this, _, _window, cx| {
-            // Cycle for now; the popup menu lands with the menu system.
-            let next = match this.sort_mode() {
-                gn_core::types::SortMode::Updated => gn_core::types::SortMode::Title,
-                gn_core::types::SortMode::Title => gn_core::types::SortMode::TitleDesc,
-                gn_core::types::SortMode::TitleDesc => gn_core::types::SortMode::Created,
-                gn_core::types::SortMode::Created => gn_core::types::SortMode::Updated,
-            };
-            this.set_sort_mode(next, cx);
+            this.toggle_menu(crate::app::MenuKind::Sort, cx);
         }))
 }
 
@@ -183,6 +209,7 @@ fn row(
     theme: &Theme,
     note: &gn_core::types::NoteMeta,
     selected: bool,
+    pinned: bool,
     show_folder: bool,
     row_height: f32,
 ) -> gpui::Stateful<gpui::Div> {
@@ -204,13 +231,14 @@ fn row(
                 .items_center()
                 .gap(px(6.0))
                 .min_w_0()
+                .when(pinned, |this| {
+                    this.child(glyph("pin", 13.0, t.accent))
+                })
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
+                        .truncate()
                         .text_size(px(tokens::FS_UI))
                         .line_height(px(17.0))
                         .font_weight(gpui::FontWeight(560.0))
@@ -244,9 +272,7 @@ fn row(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
+                        .truncate()
                         .text_size(px(tokens::FS_PREVIEW))
                         .line_height(px(15.0))
                         .text_color(t.text_2)
@@ -265,9 +291,7 @@ fn row(
                 .child(
                     div()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
+                        .truncate()
                         .text_size(px(tokens::FS_UI_SM))
                         .line_height(px(15.0))
                         .text_color(t.text_3)

@@ -143,6 +143,17 @@ pub fn row(theme: &Theme, id: impl Into<ElementId>, data: &MenuItemData) -> Stat
     } else {
         row = row.cursor_pointer().hover(move |this| this.bg(t.bg_hover));
     }
+    let icon_color = if data.danger { text_color } else { t.text_3 };
+    let leading: gpui::AnyElement = match data.icon {
+        Some(icon) => crate::ui::glyph::glyph(icon, 16.0, icon_color).into_any_element(),
+        None => {
+            if data.checked {
+                div().child("✓").into_any_element()
+            } else {
+                div().into_any_element()
+            }
+        }
+    };
     row = row.child(
         div()
             .flex_none()
@@ -151,8 +162,8 @@ pub fn row(theme: &Theme, id: impl Into<ElementId>, data: &MenuItemData) -> Stat
             .flex()
             .items_center()
             .justify_center()
-            .text_color(if data.danger { text_color } else { t.text_3 })
-            .child(data.checked.then(|| div().child("✓")).unwrap_or_else(div)),
+            .text_color(icon_color)
+            .child(leading),
     );
     row = row.child(
         div()

@@ -44,6 +44,7 @@ type EventFn = Box<dyn Fn(&mut Window, &mut App)>;
 #[derive(Clone)]
 pub struct InputStyle {
     pub font_family: SharedString,
+    pub font_weight: gpui::FontWeight,
     pub font_size: f32,
     pub line_height: f32,
     pub text_color: Hsla,
@@ -89,6 +90,12 @@ impl TextInput {
             on_blur: None,
             multiline: false,
         }
+    }
+
+    /// Replace the typography/colours (e.g. the note title changes with the editor font).
+    pub fn set_style(&mut self, style: InputStyle, cx: &mut Context<Self>) {
+        self.style = style;
+        cx.notify();
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -569,9 +576,11 @@ impl Element for TextElement {
             (SharedString::from(content.clone()), style.text_color)
         };
 
+        let mut font = gpui::font(style.font_family.clone());
+        font.weight = style.font_weight;
         let run = TextRun {
             len: display_text.len(),
-            font: gpui::font(style.font_family.clone()),
+            font,
             color: text_color,
             background_color: None,
             underline: None,
@@ -737,6 +746,7 @@ impl TextInput {
 pub fn _default_style() -> InputStyle {
     InputStyle {
         font_family: crate::theme::UI_FONT.into(),
+        font_weight: gpui::FontWeight::NORMAL,
         font_size: 12.5,
         line_height: 18.0,
         text_color: Hsla::default(),

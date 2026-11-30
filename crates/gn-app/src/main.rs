@@ -4,6 +4,7 @@
 //! whole webview with gpui's GPU renderer, keeping the same folder format, metadata sidecar,
 //! Markdown block model and pixel-for-pixel Sol design.
 
+mod actions;
 mod app;
 mod assets;
 mod fonts;
@@ -49,6 +50,32 @@ fn main() {
             KeyBinding::new("enter", text_input::Submit, Some("TextInput")),
             KeyBinding::new("escape", text_input::Escape, Some("TextInput")),
             KeyBinding::new("ctrl-cmd-space", text_input::ShowCharacterPalette, Some("TextInput")),
+            // App-level shortcuts (the original's global bindings; see gn_core::shortcuts).
+            KeyBinding::new("cmd-l", actions::FocusSearch, None),
+            KeyBinding::new("cmd-n", actions::NewNote, None),
+            KeyBinding::new("cmd-\\", actions::ToggleSidebar, None),
+            KeyBinding::new("cmd-shift-\\", actions::ToggleRail, None),
+            KeyBinding::new("cmd-'", actions::PeekSidebar, None),
+            KeyBinding::new("cmd-,", actions::OpenSettings, None),
+            KeyBinding::new("cmd-/", actions::OpenShortcuts, None),
+            KeyBinding::new("ctrl-r", actions::OpenWorkspaces, None),
+            KeyBinding::new("cmd-shift-p", actions::TogglePreview, None),
+            KeyBinding::new("cmd-shift-;", actions::ToggleSourceMode, None),
+            KeyBinding::new("cmd-shift-i", actions::OpenNoteAppearance, None),
+            KeyBinding::new("cmd-s", actions::SaveNote, None),
+            KeyBinding::new("escape", actions::Escape, None),
+            KeyBinding::new("down", actions::SelectNextNote, None),
+            KeyBinding::new("up", actions::SelectPrevNote, None),
+            KeyBinding::new("j", actions::SelectNextNote, None),
+            KeyBinding::new("k", actions::SelectPrevNote, None),
+            KeyBinding::new("cmd-shift-j", actions::SelectNextNote, None),
+            KeyBinding::new("cmd-shift-k", actions::SelectPrevNote, None),
+            KeyBinding::new("alt-cmd-[", actions::HistoryBack, None),
+            KeyBinding::new("alt-cmd-]", actions::HistoryForward, None),
+            KeyBinding::new("f2", actions::RenameNote, None),
+            KeyBinding::new("cmd-d", actions::DuplicateNote, None),
+            KeyBinding::new("cmd-shift-backspace", actions::TrashNote, None),
+            KeyBinding::new("cmd-shift-t", actions::ToggleTheme, None),
         ]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         cx.on_action(|_: &About, cx: &mut App| cx.activate(true));
@@ -88,7 +115,33 @@ fn main() {
         cx.open_window(options, |window, cx| {
             window.set_window_title("Gravity Notes");
             window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-            cx.new(|cx| GravityNotes::new(window, cx))
+            let view = cx.new(|cx| GravityNotes::new(window, cx));
+            // Debug harness: `GN_DEBUG=cmd,cmd,…` drives the UI from the CLI so screenshots and
+            // behaviour can be verified without synthetic input events (which macOS blocks for
+            // unattended sessions). Compiled only in debug builds.
+            #[cfg(debug_assertions)]
+            if let Ok(script) = std::env::var("GN_DEBUG") {
+                let this = view.downgrade();
+                cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                    let timer = cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_millis(900));
+                    timer.await;
+                    for command in script.split(',') {
+                        let command = command.trim().to_string();
+                        if command.is_empty() {
+                            continue;
+                        }
+                        let _ = this.update(cx, |this, cx| this.debug_apply(&command, cx));
+                        let timer = cx
+                            .background_executor()
+                            .timer(std::time::Duration::from_millis(260));
+                        timer.await;
+                    }
+                })
+                .detach();
+            }
+            view
         })
         .expect("failed to open the Gravity Notes window");
         cx.activate(true);

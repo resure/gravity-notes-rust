@@ -27,18 +27,11 @@ pub fn render(
             .flex_row()
             .flex_shrink_0()
             .h_full()
-            .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .h_full()
-                    .w(px(state.rail_width)),
-            );
+            .min_h_0();
         if state.rail_open {
-            sidebar = sidebar.child(folder_rail::render(state, cx));
+            sidebar = sidebar.child(folder_rail::render(state, state.rail_width, cx));
         }
-        sidebar = sidebar.child(note_list::render(state, cx));
+        sidebar = sidebar.child(note_list::render(state, state.sidebar_width, cx));
         body = body.child(sidebar);
     }
 
