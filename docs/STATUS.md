@@ -82,6 +82,24 @@
   captures of the real web build at 1100x740@2x (default/source/preview/menus/settings/rail/search)
   and `/tmp/pw/{capture,suite,metrics}.mjs` reproduces them via Playwright.
 
+## User-feedback round (day 2, late)
+
+- **Note-list truncation fixed for real**: gpui's div-level ellipsis is unreliable inside
+  `uniform_list` (the list measures its first row at min-content width and then clips at the pane
+  edge), so rows now fit title/preview/folder strings to the measured available width using the
+  text system and append a real measured `…`.
+- **The app opens on a blocks showcase** (`Welcome to Gravity Notes.md`) instead of a note that
+  forced source mode; the fixture exercises H1/H2, paragraphs, bullets, ordered lists, quote,
+  todos, code fence, table, an attachment image and wiki links. A source-mode notice explains the
+  original's round-trip guard when a note is not representable.
+- **Backlinks panel, optional editor toolbar and note-icon rendering wired** (`ui::panels`,
+  `ui::toolbar`): the footer now shows real linked-reference counts and expands to the grouped
+  source list.
+- **Block editor pass 2a in progress**: slash menu, block hover gutter (plus + drag handle), drag
+  reorder with drop indicator, block type/colour menu, block selection + floating toolbar.
+- **Attachments images in progress**: image cache/decoder + lightbox (`ui::images`, `ui::lightbox`)
+  so preview and the block editor can display `Attachments/…` images instead of placeholders.
+
 ## Verification available now
 
 Screen Recording permission was granted mid-session, so `screencapture` works:
