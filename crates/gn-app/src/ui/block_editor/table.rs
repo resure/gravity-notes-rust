@@ -21,10 +21,6 @@ pub struct TableShape {
 }
 
 impl TableShape {
-    pub fn is_empty(self) -> bool {
-        self.rows == 0 || self.columns == 0
-    }
-
     pub fn index(self, pos: CellPos) -> usize {
         pos.row * self.columns + pos.column
     }

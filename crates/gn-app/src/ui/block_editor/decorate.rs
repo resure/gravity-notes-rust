@@ -157,6 +157,7 @@ impl Decorated {
     }
 
     /// Map a decorated-text byte offset back into the source text.
+    #[allow(dead_code)]
     pub fn source_offset(&self, display: usize) -> usize {
         match &self.display_to_source {
             Some(map) => map[display.min(self.text.len())],
@@ -166,6 +167,7 @@ impl Decorated {
 
     /// The chip whose source range contains `offset` (inclusive at both ends, like the original's
     /// `wikiLinkRangeAt`: "not inside it" is measured from the caret touching either bracket).
+    #[allow(dead_code)]
     pub fn chip_at_source(&self, offset: usize) -> Option<&ChipDisplay> {
         self.chips
             .iter()

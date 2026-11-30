@@ -80,7 +80,7 @@ impl BlockEditor {
                 anything = true;
             }
         }
-        if self.hover_table.is_some() {
+        if self.hover_table.is_some() || self.table_edit.is_some() {
             if let Some(controls) = self.build_table_controls(cx) {
                 layer = layer.child(controls);
                 anything = true;

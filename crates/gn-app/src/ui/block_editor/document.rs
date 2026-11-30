@@ -2973,6 +2973,22 @@ mod tests {
     }
 
     #[test]
+    fn wiki_links_stay_literal_text_in_the_markdown() {
+        // The picker replaces `[[query` with `[[Target]]`; the file must keep that literal spelling
+        // (that is what makes the note Obsidian-compatible), and the block model must not see a
+        // second node type.
+        let mut doc = doc_from(vec![text("see [[weekly")]);
+        doc.replace_text_range(Cursor::new(0, 4), Cursor::new(0, 12), "[[Weekly Review]]");
+        assert_eq!(doc.text_of(0), "see [[Weekly Review]]");
+        let markdown = gn_core::markdown::blocks_to_markdown(doc.blocks());
+        assert_eq!(markdown.trim_end(), "see [[Weekly Review]]");
+        // …and it survives a Markdown round-trip unchanged.
+        let blocks = gn_core::markdown::markdown_to_blocks(&markdown);
+        let again = gn_core::markdown::blocks_to_markdown(&blocks);
+        assert_eq!(again.trim_end(), "see [[Weekly Review]]");
+    }
+
+    #[test]
     fn links_are_refused_for_empty_or_cross_block_selections() {
         let mut doc = doc_from(vec![text("one"), text("two")]);
         doc.set_cursor(Cursor::new(0, 1), false);

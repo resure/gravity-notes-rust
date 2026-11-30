@@ -71,11 +71,6 @@ impl ShapedBlock {
         self.text.len()
     }
 
-    /// The block's plain-text byte length (caret space).
-    pub fn source_len(&self) -> usize {
-        self.source_len
-    }
-
     /// A caret offset in the block's plain text → the shaped text's byte offset.
     pub fn display_offset(&self, source: usize) -> usize {
         match &self.mapping {
@@ -958,16 +953,6 @@ impl DocLayout {
             )),
             None => 0,
         }
-    }
-
-    /// The visible table block containing an element-local point (the hover-toolbar target).
-    pub fn table_at(&self, position: Point<Pixels>) -> Option<&BlockLayout> {
-        self.blocks.iter().find(|block| {
-            block.block_type == BlockType::Table
-                && self
-                    .table_grid_rect(block)
-                    .is_some_and(|grid| grid.contains(&position))
-        })
     }
 
     /// Hit-test the interactive chrome of the document.

@@ -67,9 +67,6 @@ use self::layout::{ChromeHit, DocLayout, ShapingCache, WikiLayout};
 use crate::ui::images::ImageSize;
 use crate::widgets::text_input::{InputStyle, TextInput};
 
-/// The `Alt`/`⌘`-click cursor style: the chip turns into a pointer while the platform modifier is
-/// held (`.gn-block-editor_mod-pressed .wiki-link`).
-const IMAGE_BUTTON_SIZE: f32 = 24.0;
 pub use self::host::BlockEditorHost;
 pub use self::render::{paint_document, ChromeState};
 use self::menus::{BlockMenuPage, MenuAnchor};
@@ -2650,14 +2647,7 @@ impl BlockEditor {
         // A click on a `[[wiki link]]` chip follows it (the link renders raw while the caret is
         // inside, so this is also how ⌘-click behaves); shift-click still extends a selection.
         if event.click_count == 1 && !event.modifiers.shift {
-            let link = layout
-                .wiki_link_at(cursor.block, cursor.offset)
-                .cloned()
-                .or_else(|| {
-                    // A click on the chip's left/right edge can land on the surrounding word; the
-                    // caret's block text decides whether it touched a link.
-                    None::<layout::WikiLinkView>
-                });
+            let link = layout.wiki_link_at(cursor.block, cursor.offset).cloned();
             if let Some(link) = link {
                 let target = link.target;
                 if let Some(callback) = self.host.on_open_wiki.clone() {
@@ -4352,7 +4342,7 @@ impl Element for DocumentElement {
             return;
         };
         // The IME's window: tell the platform this whole surface is the text input.
-        let (focus_handle, options, caret, selected, dragging, handle_block, hovered, needs_pointer_tracking, image_store, hovered_image, hovered_table, focused_cell) = {
+        let (focus_handle, options, caret, selected, dragging, handle_block, hovered, needs_pointer_tracking, image_store, hovered_image, focused_cell) = {
             let editor = self.editor.read(cx);
             let focused = editor.focus_handle.is_focused(window);
             let selected = editor.block_selection_indices();
@@ -4395,10 +4385,6 @@ impl Element for DocumentElement {
                 .hover_image
                 .as_ref()
                 .and_then(|id| editor.document.block_index(id));
-            let hovered_table = editor
-                .hover_table
-                .as_ref()
-                .and_then(|id| editor.document.block_index(id));
             let focused_cell = editor.table_edit.as_ref().and_then(|state| {
                 editor
                     .document
@@ -4416,7 +4402,6 @@ impl Element for DocumentElement {
                 needs_pointer_tracking,
                 image_store,
                 hovered_image,
-                hovered_table,
                 focused_cell,
             )
         };
@@ -4442,7 +4427,6 @@ impl Element for DocumentElement {
                 .and_then(|drag| drag.target),
             image_store,
             hovered_image,
-            hovered_table,
             focused_cell,
         };
         paint_document(&layout, &options, &chrome, bounds.origin, window, cx);

@@ -35,7 +35,7 @@ case-for-case (395 gn-core tests).
 | Note list rows 48/64px, pinned first, sort modes, hover `⋯`, snippets, inline rename | yes | yes | measured ellipsis (gpui list quirk); F2 / row-menu Rename edit the row in place |
 | Folder rail tree, counts, pinned folders, Trash row, context menu | yes | yes | menus implemented |
 | Menus: orb / sort / note / row / rail (floating material, hairlines) | yes | yes | pixel-compared (orb within 1–2 device px) |
-| Dialogs: Settings, Shortcuts, About, Trash, Attachments, Move-to, Icon picker, Workspace switcher | yes | yes | `ui::dialogs`, live-committing settings |
+| Dialogs: Settings, Shortcuts, About, Trash, Attachments, Move-to, Icon picker, Workspace switcher | yes | yes | `ui::dialogs`, live-committing settings; attachment manager rows show real cover-cropped thumbnails that open the lightbox |
 | Toasts | yes | yes | floating-material toast stack |
 | Backlinks drawer at the pane foot | yes | yes | `ui::panels` (folder-grouped; shown even at 0) |
 | Optional editor toolbar | yes | yes (stub actions) | marks wired to pass-2 editor commands later |

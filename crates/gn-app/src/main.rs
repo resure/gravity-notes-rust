@@ -207,9 +207,15 @@ pub fn open_app_window(
                 if let Ok(script) = std::env::var("GN_DEBUG") {
                 let this = view.downgrade();
                 cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                    // `GN_DEBUG_DELAY_MS` defers the script until the workspace snapshot has landed
+                    // (overlays opened earlier are closed by the restored note's open path).
+                    let delay_ms = std::env::var("GN_DEBUG_DELAY_MS")
+                        .ok()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(900);
                     let timer = cx
                         .background_executor()
-                        .timer(std::time::Duration::from_millis(900));
+                        .timer(std::time::Duration::from_millis(delay_ms));
                     timer.await;
                     for command in script.split(',') {
                         let command = command.trim().to_string();

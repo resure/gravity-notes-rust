@@ -76,6 +76,7 @@ pub fn link_text(target: &str) -> String {
 /// The byte range `[[query` occupies for on`anchor` (the index of the first `[`) and `query_len`.
 /// `applyWikiItem` replaces exactly this range, so an arrow key between opening and committing can
 /// never splice the link at the wrong offset.
+#[allow(dead_code)]
 pub fn replace_range(anchor: usize, query_len: usize) -> Range<usize> {
     anchor..anchor + 2 + query_len
 }
@@ -118,6 +119,7 @@ pub fn link_target_at(text: &str, offset: usize) -> Option<String> {
 
 /// Whether a target resolves to a note (for the broken-chip styling). An empty note list means the
 /// corpus is still loading — every link renders unbroken, like the original's `EMPTY_NOTES` case.
+#[allow(dead_code)]
 pub fn is_broken(target: &str, notes: &[NoteMeta], from_id: &str) -> bool {
     if notes.is_empty() {
         return false;

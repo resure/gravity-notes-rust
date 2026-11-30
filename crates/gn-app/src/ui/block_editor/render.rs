@@ -38,8 +38,6 @@ pub struct ChromeState<'a> {
     pub image_store: Option<Store>,
     /// The image block under the pointer (paints its hover ring).
     pub hovered_image: Option<usize>,
-    /// The table block under the pointer (its hover toolbar is an overlay element).
-    pub hovered_table: Option<usize>,
     /// The table cell being edited: (block index, cell, caret offset in the cell's text).
     pub focused_cell: Option<(usize, CellPos, usize)>,
 }
@@ -55,7 +53,6 @@ impl Default for ChromeState<'_> {
             drop_target: None,
             image_store: None,
             hovered_image: None,
-            hovered_table: None,
             focused_cell: None,
         }
     }
