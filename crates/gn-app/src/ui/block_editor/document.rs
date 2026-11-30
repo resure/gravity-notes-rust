@@ -30,8 +30,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use gn_core::block_model::{
     Block, BlockType, ListNumber, MAX_BLOCK_DEPTH_I32, carry_list_starts, change_block_depth,
-    is_editable_type, list_numbers, move_block_subtrees, new_block, normalize_depths,
-    selection_roots,
+    list_numbers, move_block_subtrees, new_block, normalize_depths, selection_roots,
 };
 
 use crate::ui::inline::InlineDoc;
@@ -156,6 +155,9 @@ pub struct EditorDocument {
     marked: Option<MarkedText>,
 }
 
+// The core is exercised by the tests below and wired into the UI as pass 1 lands; some accessors
+// are only used by the layout/render layers or the app once the pane is wired.
+#[allow(dead_code)]
 impl EditorDocument {
     /// Wrap a document. An empty note still gets one block to type in (the original's
     /// `documentFromMarkdown` does the same).
@@ -1897,18 +1899,6 @@ pub fn utf16_to_utf8(text: &str, utf16: usize) -> usize {
     text.len()
 }
 
-/// UTF-8 byte offset → UTF-16 offset inside `text`.
-pub fn utf8_to_utf16(text: &str, utf8: usize) -> usize {
-    let mut utf16_count = 0;
-    for (index, ch) in text.char_indices() {
-        if index >= utf8 {
-            break;
-        }
-        utf16_count += ch.len_utf16();
-    }
-    utf16_count
-}
-
 // ---------------------------------------------------------------------------------------------
 // Markdown-as-you-type rules (blockConfig.tsx's MARKDOWN_RULES, plus the fences/dividers)
 // ---------------------------------------------------------------------------------------------
@@ -2040,11 +2030,6 @@ fn mark_all_set(doc: &InlineDoc, range: Range<usize>, mark: Mark) -> bool {
         }
     }
     seen
-}
-
-/// `is_editable_type` re-exported for layout/render code that only has a `BlockType`.
-pub fn editable(block_type: BlockType) -> bool {
-    is_editable_type(block_type)
 }
 
 #[cfg(test)]

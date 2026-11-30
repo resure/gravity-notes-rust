@@ -24,8 +24,21 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> AnyElemen
     let conflict = session.conflict.clone();
 
     let mut pane = div().relative().flex().flex_1().min_h_0().flex_col();
-    if mode == EditorMode::Source {
-        // The source editor scrolls inside itself, so it takes the height left under the title.
+    if mode == EditorMode::Source || mode == EditorMode::Blocks {
+        // These editors scroll inside themselves, so they take the height left under the title.
+        let editor: AnyElement = if mode == EditorMode::Source {
+            state
+                .source_editor
+                .clone()
+                .map(|editor| editor.into_any_element())
+                .unwrap_or_else(|| div().into_any_element())
+        } else {
+            state
+                .block_editor
+                .clone()
+                .map(|editor| editor.into_any_element())
+                .unwrap_or_else(|| div().into_any_element())
+        };
         pane = pane
             .child(title_row(state, cx))
             .when_some(conflict.clone(), |this, kind| {
@@ -37,9 +50,8 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> AnyElemen
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .when_some(state.source_editor.clone(), |this, editor| this.child(editor)),
-            )
-            .child(backlinks_footer(&theme));
+                    .child(editor),
+            );
     } else {
         let column = state.text_width().column();
         let mut column_div = div().flex().flex_col().w_full().mx_auto();

@@ -50,10 +50,6 @@ impl ShapedBlock {
         self.text.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
-    }
-
     /// The widest visual line, in px.
     pub fn width(&self) -> Pixels {
         self.lines
@@ -513,10 +509,6 @@ impl BlockLayout {
 pub struct DocLayout {
     pub blocks: Vec<BlockLayout>,
     pub height: Pixels,
-    /// Width of the whole text column (cap or available).
-    pub column_width: Pixels,
-    /// Left edge of the column (centres the capped column).
-    pub column_left: Pixels,
     /// Left edge of the text (column_left + gutter).
     pub content_left: Pixels,
     /// Width of the text area (column width minus both gutters).
@@ -639,12 +631,6 @@ impl DocLayout {
             }
         }
         None
-    }
-
-    /// The y mid-point of a block's first line, for vertical caret movement.
-    pub fn first_line_center(&self, index: usize) -> Option<Pixels> {
-        let block = self.block(index)?;
-        Some(block.top + px(block.style.text_top + block.style.line_height / 2.0))
     }
 }
 
@@ -1048,8 +1034,6 @@ pub fn layout_document(
     Rc::new(DocLayout {
         blocks,
         height,
-        column_width,
-        column_left,
         content_left,
         content_width,
     })

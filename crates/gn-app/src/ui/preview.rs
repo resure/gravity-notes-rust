@@ -45,6 +45,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use gpui::prelude::*;
 use gpui::{
@@ -204,7 +205,13 @@ pub fn render(theme: &Theme, markdown: &str, mode: PreviewMode, cx: &App) -> Any
             // user picked `unlimited` (the table then keeps its intrinsic width and the column
             // clips it, like a narrow pane in the original).
             let available = column.map(|width| width - 2.0 * GUTTER);
-            let preview = Preview::new(theme, &blocks, available);
+            let preview = Preview::new(
+                theme,
+                &blocks,
+                available,
+                reader_family(cx, theme.editor_font),
+                mono_family(cx),
+            );
             let children = preview.render_range(&blocks, 0..blocks.len(), 0, true, cx);
             root.children(children).into_any_element()
         }
@@ -244,7 +251,13 @@ struct Spacing {
 }
 
 impl<'a> Preview<'a> {
-    fn new(theme: &'a Theme, blocks: &[Block], table_width: Option<f32>) -> Self {
+    fn new(
+        theme: &'a Theme,
+        blocks: &[Block],
+        table_width: Option<f32>,
+        family: SharedString,
+        mono: SharedString,
+    ) -> Self {
         let font = theme.editor_font;
         let body = font.size();
         Self {
@@ -254,8 +267,8 @@ impl<'a> Preview<'a> {
             body_line: body * font.line_height(),
             list_line: body * font.list_line_height(),
             list_gap: font.list_gap(),
-            family: font.family(),
-            mono: SharedString::new_static(MONO_FONT),
+            family,
+            mono,
             markers: numbered_markers(blocks),
             numbers: block_model::list_numbers(blocks),
             table_width,
@@ -1136,6 +1149,39 @@ impl<'a> Preview<'a> {
         }
         row.into_any_element()
     }
+}
+
+// ── Font resolution ────────────────────────────────────────────────────────────────────────
+
+/// The face note content is read in: the appearance setting's family, with the mono option
+/// resolved against the machine's actual fonts (see [`mono_family`]).
+fn reader_family(cx: &App, font: EditorFont) -> SharedString {
+    match font {
+        EditorFont::Mono => mono_family(cx),
+        _ => font.family(),
+    }
+}
+
+/// The preview's monospace face.
+///
+/// The YFM stylesheet's `--yfm-font-family-monospace` starts at Menlo and so does the browser that
+/// renders the original preview; [`crate::theme::MONO_FONT`] names "SF Mono", which ships with
+/// Xcode rather than macOS and silently resolves to a proportional fallback here. So try the
+/// stylesheet's stack (and the app's own mono token) in order and remember the first face the
+/// machine actually has.
+fn mono_family(cx: &App) -> SharedString {
+    static MONO: OnceLock<SharedString> = OnceLock::new();
+    MONO.get_or_init(|| {
+        let available = cx.text_system().all_font_names();
+        const CANDIDATES: [&str; 5] = [MONO_FONT, "Menlo", "Monaco", "Consolas", "Andale Mono"];
+        for candidate in CANDIDATES {
+            if available.iter().any(|name| name == candidate) {
+                return SharedString::new_static(candidate);
+            }
+        }
+        SharedString::new_static(MONO_FONT)
+    })
+    .clone()
 }
 
 // ── Inline text helpers ─────────────────────────────────────────────────────────────────────

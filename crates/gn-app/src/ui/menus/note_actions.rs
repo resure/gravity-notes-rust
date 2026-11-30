@@ -151,7 +151,13 @@ pub fn build(
             .danger(),
         action(|this, window, cx| this.on_trash_note(window, cx)),
     ));
-    card_div = card_div.child(group_list(&theme, &groups, &view));
+    // `.note-menu`'s 4px padding plus the popup menu's own 4px: rows sit 8px inside the card
+    // (the panels above are only one padding step in, which is why they start 4px to their left).
+    card_div = card_div.child(
+        div()
+            .p(px(4.0))
+            .child(group_list(&theme, &groups, &view)),
+    );
 
     BuiltMenu {
         cards: vec![card_div.into_any_element()],

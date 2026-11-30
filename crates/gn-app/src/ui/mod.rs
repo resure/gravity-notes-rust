@@ -3,6 +3,7 @@
 pub mod editor_pane;
 pub mod folder_gate;
 pub mod folder_rail;
+pub mod block_editor;
 pub mod dialogs;
 pub mod glyph;
 pub mod inline;

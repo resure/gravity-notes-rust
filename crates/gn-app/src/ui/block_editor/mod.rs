@@ -50,6 +50,7 @@ use gpui::{
 use gn_core::block_model::{Block, BlockType};
 
 use self::document::{Cursor, EditorDocument, Mark, Selection};
+
 use self::layout::{ChromeHit, DocLayout, ShapingCache};
 pub use self::render::paint_document;
 
@@ -269,6 +270,9 @@ pub struct BlockEditor {
     is_selecting: bool,
 }
 
+// The public surface below is wired by the app (`editor_pane`/`app`); until that lands, the
+// compiler sees it as unused. Tests exercise it through the scratch crate.
+#[allow(dead_code)]
 impl BlockEditor {
     /// Create the editor. `on_change` fires after every edit with the new blocks (the app debounces
     /// the actual save, like the original's `onChange(markdown)`).

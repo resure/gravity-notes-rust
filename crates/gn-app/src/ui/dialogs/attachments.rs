@@ -385,7 +385,10 @@ fn ensure_loaded(state: &GravityNotes, cx: &mut Context<GravityNotes>) {
         });
         return;
     };
-    super::session_mut(cx, |session| session.attachments.loading = true);
+    let generation = super::session_mut(cx, |session| {
+        session.attachments.loading = true;
+        session.generation
+    });
     let this = cx.entity().downgrade();
     let task = cx.background_executor().spawn(async move {
         let attachments: Vec<AttachmentMeta> = store.list_attachments()?;
@@ -411,6 +414,9 @@ fn ensure_loaded(state: &GravityNotes, cx: &mut Context<GravityNotes>) {
     let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
         let result = task.await;
         let _ = this.update(cx, |this, cx| {
+            if super::session_mut(cx, |session| session.generation) != generation {
+                return;
+            }
             match result {
                 Ok((attachments, usage)) => {
                     let rows: Vec<AttachmentRow> = attachments

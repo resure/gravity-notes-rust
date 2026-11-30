@@ -25,6 +25,7 @@ use crate::theme::{self, Accent, EditorFont, TextWidth, Theme, ThemeMode};
 use crate::editor::source_editor::{
     SourceEditor, SourceEditorOptions, SourceEditorTheme,
 };
+use crate::ui::block_editor::{BlockEditor, BlockEditorOptions};
 use crate::ui;
 use crate::widgets::text_input::{InputStyle, TextInput};
 
@@ -213,6 +214,10 @@ pub struct GravityNotes {
     pub source_editor: Option<gpui::Entity<SourceEditor>>,
     source_editor_note: Option<String>,
     source_editor_style: Option<(EditorFont, ThemeMode, crate::prefs::AccentPref)>,
+    /// The block editor entity for the open note (Markdown notes in Blocks mode).
+    pub block_editor: Option<gpui::Entity<BlockEditor>>,
+    block_editor_note: Option<String>,
+    block_editor_style: Option<(EditorFont, ThemeMode, crate::prefs::AccentPref, TextWidth)>,
 
     // async bookkeeping (dropping a Task cancels it)
     _load_task: Option<Task<()>>,
@@ -284,6 +289,9 @@ impl GravityNotes {
             source_editor: None,
             source_editor_note: None,
             source_editor_style: None,
+            block_editor: None,
+            block_editor_note: None,
+            block_editor_style: None,
             _load_task: None,
             _note_task: None,
             _save_task: None,
@@ -575,6 +583,8 @@ impl GravityNotes {
                         });
                         this.source_editor = None;
                         this.source_editor_note = None;
+                        this.block_editor = None;
+                        this.block_editor_note = None;
                         this.mode_focus_pending = true;
                         // Keep the title field in sync (the source of truth is the file name).
                         let title = this.session.as_ref().map(|s| s.meta.title.clone()).unwrap_or_default();
@@ -1111,11 +1121,17 @@ impl Render for GravityNotes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_title_blur(window, cx);
         self.ensure_source_editor(window, cx);
+        self.ensure_block_editor(window, cx);
         if self.mode_focus_pending {
             self.mode_focus_pending = false;
             match self.session.as_ref().map(|session| session.mode) {
                 Some(EditorMode::Source) => {
                     if let Some(editor) = self.source_editor.clone() {
+                        window.focus(&editor.read(cx).focus_handle(cx));
+                    }
+                }
+                Some(EditorMode::Blocks) => {
+                    if let Some(editor) = self.block_editor.clone() {
                         window.focus(&editor.read(cx).focus_handle(cx));
                     }
                 }
@@ -2143,6 +2159,21 @@ impl GravityNotes {
                     self.set_text_width(width, cx);
                 }
             }
+            "blockinsert" => {
+                if let Some(editor) = self.block_editor.clone() {
+                    let text = arg.replace("\\n", "\n");
+                    // The edit fires the editor's on_change, which updates this entity — so it has
+                    // to run after the current update finishes (debug_apply runs inside one).
+                    let timer = cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_millis(1));
+                    cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+                        timer.await;
+                        let _ = editor.update(cx, |editor, cx| editor.insert_plain_text(&text, cx));
+                    })
+                    .detach();
+                }
+            }
             "append" => {
                 if let Some(session) = &self.session {
                     let mut content = session.content.clone();
@@ -2242,6 +2273,78 @@ impl GravityNotes {
                 }
             });
             self.source_editor_style = Some(style_key);
+        }
+    }
+}
+
+
+impl GravityNotes {
+    fn block_editor_options(&self) -> BlockEditorOptions {
+        let mut options = BlockEditorOptions::from_theme(&self.theme);
+        options.mono_family = theme::MONO_FONT.into();
+        options
+    }
+
+    /// Make sure the block editor exists and matches the open note + current styling.
+    pub fn ensure_block_editor(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else {
+            self.block_editor = None;
+            self.block_editor_note = None;
+            return;
+        };
+        if session.mode != EditorMode::Blocks {
+            return;
+        }
+        let note_id = session.meta.id.clone();
+        let content = session.content.clone();
+        let options = self.block_editor_options();
+        let style_key = (
+            self.editor_font(),
+            self.prefs.theme.resolve(self.system_dark),
+            self.prefs.accent,
+            self.text_width(),
+        );
+        let style_changed = self.block_editor_style.as_ref() != Some(&style_key);
+        if self.block_editor.is_none() || self.block_editor_note.as_deref() != Some(&note_id) {
+            let blocks = gn_core::markdown::markdown_to_blocks(&content);
+            let app = cx.entity();
+            let editor = cx.new(|cx| {
+                BlockEditor::new(
+                    blocks,
+                    options,
+                    move |blocks, cx| {
+                        let markdown = gn_core::markdown::blocks_to_markdown(&blocks);
+                        let _ = app.update(cx, |this, cx| this.edit_content(markdown, cx));
+                    },
+                    cx,
+                )
+            });
+            let focus_now = self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.mode == EditorMode::Blocks);
+            if focus_now {
+                window.focus(&editor.read(cx).focus_handle(cx));
+            }
+            self.block_editor = Some(editor);
+            self.block_editor_note = Some(note_id);
+            self.block_editor_style = Some(style_key);
+        } else if let Some(editor) = &self.block_editor {
+            let editor = editor.clone();
+            let current_markdown =
+                gn_core::markdown::blocks_to_markdown(editor.read(cx).blocks());
+            let blocks_changed = gn_core::note_text::strip_trailing_newlines(&current_markdown)
+                != gn_core::note_text::strip_trailing_newlines(&content);
+            let _ = editor.update(cx, |editor, cx| {
+                if blocks_changed {
+                    let blocks = gn_core::markdown::markdown_to_blocks(&content);
+                    editor.set_blocks(blocks, cx);
+                }
+                if style_changed {
+                    editor.set_options(self.block_editor_options(), cx);
+                }
+            });
+            self.block_editor_style = Some(style_key);
         }
     }
 }

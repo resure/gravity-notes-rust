@@ -39,6 +39,10 @@ pub struct DialogSession {
     /// The sheet's own focus handle: focusing the card keeps Escape on the app's ladder instead
     /// of being swallowed by whatever field had focus when the sheet opened.
     pub focus: Option<FocusHandle>,
+    /// Bumped whenever the session is replaced. Async loads capture it and drop their result if
+    /// the user has since switched sheets, so a slow trash/attachments read can't land in another
+    /// sheet's state.
+    pub generation: u64,
     /// The live filter text.
     pub query: String,
     pub settings: SettingsState,
@@ -54,6 +58,7 @@ impl Default for DialogSession {
             active: None,
             filter: None,
             focus: None,
+            generation: 0,
             query: String::new(),
             settings: SettingsState::default(),
             trash: TrashState::default(),
@@ -177,7 +182,6 @@ pub struct MoveToState {
 #[derive(Default)]
 pub struct IconPickerState {
     pub tab: IconTab,
-    pub active: i32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -214,13 +218,17 @@ pub fn render(
     viewport: Size<Pixels>,
     cx: &mut Context<GravityNotes>,
 ) -> Option<AnyElement> {
-    // Start a fresh session whenever the open sheet changes (including close → open).
+    // Start a fresh session whenever the open sheet changes (including close → open), bumping the
+    // generation so in-flight loads from the previous sheet become no-ops.
     let open = state.open_dialog.clone();
-    let changed = !cx.has_global::<DialogSession>()
-        || cx.global::<DialogSession>().active != open;
+    let (changed, previous_generation) = match cx.try_global::<DialogSession>() {
+        Some(session) => (session.active != open, session.generation),
+        None => (true, 0),
+    };
     if changed {
         cx.set_global(DialogSession {
             active: open.clone(),
+            generation: previous_generation.wrapping_add(1),
             ..DialogSession::default()
         });
         // Focus the sheet's card so Escape reaches the app's global ladder even when the search

@@ -185,9 +185,7 @@ pub fn render(
     };
     let input = chrome::ensure_filter(cx, &theme, "Search icons\u{2026}", submit);
     let query = chrome::query(cx).to_lowercase();
-    let (tab, _active) = session_mut(cx, |session| {
-        (session.icon_picker.tab, session.icon_picker.active)
-    });
+    let tab = session_mut(cx, |session| session.icon_picker.tab);
     let current = current_icon(state, &note_id);
     let app_entity = app.clone();
 
@@ -197,7 +195,6 @@ pub fn render(
             let _ = app.update(cx, move |_this, cx| {
                 session_mut(cx, |session| {
                     session.icon_picker.tab = IconTab::from_index(index);
-                    session.icon_picker.active = -1;
                 });
                 cx.notify();
             });

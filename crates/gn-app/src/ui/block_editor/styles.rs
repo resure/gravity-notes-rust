@@ -88,18 +88,9 @@ pub struct BlockStyle {
     pub text_top: f32,
     /// Space inside the block box below the last line.
     pub text_bottom: f32,
-    /// This block's own base top margin.
-    pub margin_top: f32,
     /// This block's own bottom margin.
     pub margin_bottom: f32,
     pub marker: MarkerKind,
-}
-
-impl BlockStyle {
-    /// The wrapping width available to a block whose text column is `column_width` wide.
-    pub fn text_width(&self, column_width: f32, depth: i32) -> f32 {
-        (column_width - depth as f32 * DEPTH_INDENT - self.text_left - self.text_right).max(16.0)
-    }
 }
 
 /// Whether the type sits on the "list rhythm" (extra leading + a gap between items).
@@ -237,7 +228,6 @@ pub fn style_for(block: &Block, options: &super::BlockEditorOptions) -> BlockSty
         text_right: CONTENT_PAD_X,
         text_top: 0.0,
         text_bottom: 0.0,
-        margin_top: base_margin_top(block.block_type),
         margin_bottom: base_margin_bottom(block.block_type, options.list_gap),
         marker: MarkerKind::None,
     };

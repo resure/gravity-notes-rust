@@ -42,12 +42,11 @@ pub fn render(
     if let Some(pending) = pending {
         return confirm(&theme, &rows, pending, viewport, cx);
     }
-    card(&theme, state, loading, rows, viewport, cx)
+    card(&theme, loading, rows, viewport, cx)
 }
 
 fn card(
     theme: &Theme,
-    _state: &GravityNotes,
     loading: bool,
     rows: Vec<TrashRow>,
     viewport: gpui::Size<gpui::Pixels>,
@@ -329,7 +328,10 @@ fn ensure_loaded(state: &GravityNotes, cx: &mut Context<GravityNotes>) {
         });
         return;
     };
-    super::session_mut(cx, |session| session.trash.loading = true);
+    let generation = super::session_mut(cx, |session| {
+        session.trash.loading = true;
+        session.generation
+    });
     let this = cx.entity().downgrade();
     let task = cx
         .background_executor()
@@ -337,6 +339,10 @@ fn ensure_loaded(state: &GravityNotes, cx: &mut Context<GravityNotes>) {
     let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
         let result = task.await;
         let _ = this.update(cx, |this, cx| {
+            // The user switched sheets while this read was in flight.
+            if super::session_mut(cx, |session| session.generation) != generation {
+                return;
+            }
             match result {
                 Ok(metas) => {
                     let registry = this

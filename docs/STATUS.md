@@ -57,9 +57,13 @@
   rounded window corners (transparent window background), search autofocus, toast stack,
   app-level actions + key bindings (⌘L/N/\/⇧\/, ⌘,/⌘/, ⌘⇧P, ⌘⇧;, ⌘S, Esc ladder, ↑↓jk, ⌘⌥[/], F2, ⌘D,
   ⌘⇧⌫, ⌘⇧T).
-- **Menus** (`ui::menu_render` + `ui::menus`), **dialogs** (`ui::dialogs`: Settings, Shortcuts, About,
-  Trash, Attachments, Move-to, Icon picker, Workspace switcher) and the **block editor**
-  (`ui::block_editor`, pass 1) are being implemented by parallel agents in this same tree.
+- **Block editor (pass 1) is wired and edits notes end-to-end**: rendering for every block kind,
+  selection/caret, typing, split/merge, list continuation, indent, move-block, undo/redo,
+  Markdown-as-you-type. Verified end-to-end: a synthetic insert (`GN_DEBUG=…,blockinsert:…`) flows
+  through the editor → `blocks_to_markdown` → autosave → the `.md` file on disk.
+- **Menus** (`ui::menu_render` + `ui::menus`) and **dialogs** (`ui::dialogs`: Settings, Shortcuts,
+  About, Trash, Attachments, Move-to, Icon picker, Workspace switcher) are implemented and rendering;
+  final styling parity against the web-reference captures is in progress by the agents.
 - **Verification tooling**: `scripts/capture-app.sh` / `scripts/debug-shot.sh` capture the live
   native window by CGWindow id (works while occluded); `GN_DEBUG=cmd,cmd,...` drives the app from
   the CLI (theme, mode, dialog:*, menu:*, search:*, new, save, append, note:N, sort:*, sidebar,
