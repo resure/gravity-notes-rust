@@ -167,3 +167,27 @@ cargo check               # workspace
 cargo run                 # launch the app
 python3 scripts/gen_icons.py   # regenerate icons.rs (idempotent)
 ```
+
+
+## Day 3 — remaining gaps after milestone 8
+
+Everything user-facing from the original is now ported except the items below; each is documented in
+`docs/PARITY_REPORT.md` with its trade-off.
+
+- Wiki-link tip popup (Open / Edit text / Change note / Unlink) and URL alias editing; link styling
+  inside table cells.
+- Table multi-cell selection/copy/paste, column resize; image drag-resize grip.
+- Block-editor IME composition is being moved onto the platform `insertText` path (agent running).
+- Syntax highlighting is hand-written (common languages) rather than highlight.js's full set;
+  native side-by-side captures are pending the user's session being unlocked.
+- Narrow layout: swipe-back gesture not ported (the rail drawer and push navigation are).
+- macOS menu bar is minimal (About placeholder, Quit, Window minimise/close); the original's default
+  Tauri Edit/View menus are not reproduced.
+- Spellcheck is a preference toggle without a native implementation (gpui 0.2.2 has no spellcheck).
+- Attachment editing inside the notes: replace leaves the old file on disk (same as the original),
+  no attachment rename.
+
+Verification notes: `scripts/capture-evidence.sh` regenerates `docs/evidence/*.jpg` (19 surfaces);
+`GN_DEBUG`, `GN_BLOCK_DEBUG`, `GN_INLINE_EDIT`, `GN_WINDOW_SIZE`, `GN_DEBUG_DELAY_MS` drive any UI
+state for screenshots without synthetic input. When the macOS session is locked, apps only draw
+their first frames — the capture scripts warn about this because captures then look stale.
