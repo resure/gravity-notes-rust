@@ -13,15 +13,48 @@ use gn_core::block_model::{BlockType, ColumnAlign};
 
 use super::document::Cursor;
 use super::layout::{BlockLayout, DocLayout, ImageLayout, ShapedBlock, TableLayout};
+use super::menus;
 use super::styles;
 use super::BlockEditorOptions;
 use crate::theme::NoteColor;
+
+/// Pass-2 chrome: everything painted around the text that the editor state decides — the block
+/// selection wash, the gutter handles, the drag insertion bar and the dragged blocks' fade.
+pub struct ChromeState<'a> {
+    pub caret: Option<Cursor>,
+    /// The block-selection indices (document order); empty outside block-selection mode.
+    pub selected_blocks: &'a [usize],
+    /// The block whose 14px handle + plus button are showing.
+    pub handle_block: Option<usize>,
+    /// Whether the pointer is on the handle (paints its hover pill).
+    pub handle_hovered: bool,
+    /// The block whose actions menu is open (its handle stays up).
+    pub menu_block: Option<usize>,
+    /// The subtree roots currently being dragged (painted faded).
+    pub dragging_blocks: &'a [usize],
+    /// Where the drag would drop.
+    pub drop_target: Option<menus::DropTarget>,
+}
+
+impl Default for ChromeState<'_> {
+    fn default() -> Self {
+        Self {
+            caret: None,
+            selected_blocks: &[],
+            handle_block: None,
+            handle_hovered: false,
+            menu_block: None,
+            dragging_blocks: &[],
+            drop_target: None,
+        }
+    }
+}
 
 /// Paint the whole document at `origin` (the element's top-left in window coordinates).
 pub fn paint_document(
     layout: &DocLayout,
     options: &BlockEditorOptions,
-    caret: Option<Cursor>,
+    chrome: &ChromeState<'_>,
     origin: Point<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -29,12 +62,186 @@ pub fn paint_document(
     for block in &layout.blocks {
         paint_block_background(block, layout, options, origin, window);
     }
+    // The block selection is a wash over the block bodies, under the text.
+    paint_block_selection(layout, options, chrome.selected_blocks, origin, window);
     for block in &layout.blocks {
         paint_block_content(block, layout, options, origin, window, cx);
     }
-    if let Some(caret) = caret {
+    paint_dragging(layout, options, chrome.dragging_blocks, origin, window);
+    paint_drop_indicator(layout, options, chrome.drop_target, origin, window);
+    if let Some(handle_block) = chrome.handle_block {
+        if let Some(block) = layout.block(handle_block) {
+            paint_gutter_furniture(
+                block,
+                layout,
+                options,
+                chrome.handle_hovered,
+                origin,
+                window,
+            );
+        }
+    }
+    if let Some(caret) = chrome.caret {
         if let Some(rect) = layout.caret_rect(caret) {
             window.paint_quad(fill(translate_bounds(origin, rect), options.text_1));
+        }
+    }
+}
+
+/// The block-selection wash: one rounded body rectangle per selected block, with the gaps between
+/// consecutive selected blocks filled so a run reads as one highlight (`.block.selected`).
+fn paint_block_selection(
+    layout: &DocLayout,
+    options: &BlockEditorOptions,
+    selected: &[usize],
+    origin: Point<Pixels>,
+    window: &mut Window,
+) {
+    if selected.is_empty() {
+        return;
+    }
+    let wash = options.selection_wash();
+    let mut previous: Option<&BlockLayout> = None;
+    for index in selected {
+        let Some(block) = layout.block(*index) else {
+            continue;
+        };
+        window.paint_quad(
+            fill(
+                translate_bounds(origin, layout.block_body_rect(block)),
+                wash,
+            )
+            .corner_radii(px(styles::SELECTION_RADIUS)),
+        );
+        if let Some(previous) = previous {
+            let gap_top = previous.top + previous.height;
+            if block.top > gap_top {
+                let left = block.left(layout);
+                let right = layout.text_right();
+                window.paint_quad(fill(
+                    translate_bounds(
+                        origin,
+                        gpui::Bounds::new(
+                            point(left, gap_top),
+                            size(px(f32::from(right - left).max(0.0)), block.top - gap_top),
+                        ),
+                    ),
+                    wash,
+                ));
+            }
+        }
+        previous = Some(block);
+    }
+}
+
+/// The dragged blocks fade to paper (the original paints `.block.dragging { opacity: .45 }`).
+fn paint_dragging(
+    layout: &DocLayout,
+    options: &BlockEditorOptions,
+    dragging: &[usize],
+    origin: Point<Pixels>,
+    window: &mut Window,
+) {
+    if dragging.is_empty() {
+        return;
+    }
+    let veil = gpui::Hsla {
+        a: 0.45,
+        ..options.bg_paper
+    };
+    for index in dragging {
+        if let Some(block) = layout.block(*index) {
+            window.paint_quad(fill(
+                translate_bounds(origin, layout.block_body_rect(block)),
+                veil,
+            ));
+        }
+    }
+}
+
+/// The insertion bar at the drop point: `--n-blue-drop` (the accent at 40%), 4px, 3px clear of the
+/// target block's edge, spanning the block's own depth-inset width (`.drop-before` / `.drop-after`).
+fn paint_drop_indicator(
+    layout: &DocLayout,
+    options: &BlockEditorOptions,
+    target: Option<menus::DropTarget>,
+    origin: Point<Pixels>,
+    window: &mut Window,
+) {
+    let Some(target) = target else {
+        return;
+    };
+    let Some(block) = layout.block(target.index) else {
+        return;
+    };
+    let left = block.left(layout);
+    let width = px(f32::from(layout.text_right() - left).max(0.0));
+    let y = match target.edge {
+        gn_core::block_model::DropEdge::Before => {
+            block.top - px(styles::DROP_INDICATOR_HEIGHT - styles::DROP_INDICATOR_OFFSET)
+        }
+        gn_core::block_model::DropEdge::After => {
+            block.top + block.height + px(styles::DROP_INDICATOR_OFFSET)
+        }
+    };
+    let bounds = gpui::Bounds::new(
+        point(left, y),
+        size(width, px(styles::DROP_INDICATOR_HEIGHT)),
+    );
+    window.paint_quad(
+        fill(translate_bounds(origin, bounds), options.drop_indicator()).corner_radii(px(1.0)),
+    );
+}
+
+/// The 14px six-dot drag handle and the plus button in a block's left margin (`.drag-btn` and the
+/// task's add control). Drawn only for the hovered/selected/menu-open block.
+fn paint_gutter_furniture(
+    block: &BlockLayout,
+    layout: &DocLayout,
+    options: &BlockEditorOptions,
+    hovered: bool,
+    origin: Point<Pixels>,
+    window: &mut Window,
+) {
+    let handle = translate_bounds(origin, layout.handle_rect(block));
+    if hovered {
+        window.paint_quad(
+            fill(handle, options.bg_hover).corner_radii(px(5.0)),
+        );
+    }
+    // The plus button: two 1.5px bars, a 9px cross, centred in its 14x20 box.
+    let plus = translate_bounds(origin, layout.plus_rect(block));
+    let center = point(plus.left() + plus.size.width * 0.5, plus.top() + plus.size.height * 0.5);
+    let bar = px(9.0);
+    let thickness = px(1.5);
+    window.paint_quad(fill(
+        gpui::Bounds::new(point(center.x - bar * 0.5, center.y - thickness * 0.5), size(bar, thickness)),
+        options.text_4,
+    ));
+    window.paint_quad(fill(
+        gpui::Bounds::new(point(center.x - thickness * 0.5, center.y - bar * 0.5), size(thickness, bar)),
+        options.text_4,
+    ));
+
+    // The six-dot grip (`mask` of 6 r=1.3 circles in an 11x15 box).
+    let grip_left = handle.left() + handle.size.width * 0.5 - px(styles::HANDLE_GRIP_WIDTH / 2.0);
+    let grip_top = handle.top() + handle.size.height * 0.5 - px(styles::HANDLE_GRIP_HEIGHT / 2.0);
+    let dot = px(styles::HANDLE_DOT);
+    let columns = [3.3f32, 7.7];
+    let rows = [2.36f32, 7.5, 12.64];
+    for row in rows {
+        for column in columns {
+            let center = point(grip_left + px(column), grip_top + px(row));
+            window.paint_quad(
+                fill(
+                    gpui::Bounds::new(
+                        point(center.x - dot * 0.5, center.y - dot * 0.5),
+                        size(dot, dot),
+                    ),
+                    options.text_4,
+                )
+                .corner_radii(px(styles::HANDLE_DOT / 2.0)),
+            );
         }
     }
 }

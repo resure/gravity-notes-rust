@@ -443,6 +443,9 @@ impl GravityNotes {
         store: Store,
         cx: &mut Context<Self>,
     ) {
+        if let Some(previous) = &self.active {
+            crate::ui::images::forget_store(cx, &previous.store);
+        }
         entry.last_opened_at = crate::storage::now_ms();
         touch_workspace(&mut self.workspaces, entry.clone());
         self.prefs.last_active_workspace = Some(entry.id.clone());
@@ -587,6 +590,7 @@ impl GravityNotes {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(note) => {
+                        let session_content = note.content.clone();
                         // A note whose Markdown the block model cannot represent exactly opens on
                         // the source surface — the file is never rewritten to fit the editor.
                         let (mode, forced_source) =
@@ -619,6 +623,12 @@ impl GravityNotes {
                         this.block_editor = None;
                         this.block_editor_note = None;
                         this.mode_focus_pending = true;
+                        // Warm the attachment-image cache for this note.
+                        if let Some(active) = &this.active {
+                            let refs =
+                                crate::ui::images::markdown_image_refs(&session_content);
+                            crate::ui::images::prefetch(cx, &active.store, &refs);
+                        }
                         // Keep the title field in sync (the source of truth is the file name).
                         let title = this.session.as_ref().map(|s| s.meta.title.clone()).unwrap_or_default();
                         let input = this.title_input.clone();
@@ -1259,6 +1269,13 @@ impl Render for GravityNotes {
                     .absolute()
                     .size_full(),
                 ))
+                .into_any_element();
+        }
+        if let Some(lightbox) = ui::lightbox::render_overlay(&theme, viewport, cx) {
+            root = div()
+                .size_full()
+                .child(root)
+                .child(gpui::deferred(lightbox))
                 .into_any_element();
         }
         if !self.toasts.is_empty() {
@@ -2518,6 +2535,9 @@ impl GravityNotes {
                 .as_ref()
                 .is_some_and(|id| batches.iter().flatten().any(|path| path == id));
         if refresh_all || !paths.is_empty() {
+            if let Some(active) = &self.active {
+                crate::ui::images::refresh(cx, &active.store);
+            }
             self.load_snapshot_with_window(cx);
         }
         if touches_open_note {

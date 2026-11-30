@@ -190,6 +190,25 @@ impl EditorDocument {
         self.blocks.get(index)
     }
 
+    /// The index of a block by id (ids are stable across edits; indices are not).
+    pub fn block_index(&self, id: &str) -> Option<usize> {
+        self.blocks.iter().position(|block| block.id == id)
+    }
+
+    /// A block by id.
+    pub fn block_by_id(&self, id: &str) -> Option<&Block> {
+        self.blocks.iter().find(|block| block.id == id)
+    }
+
+    /// The ids of a set of block indices (`None` for out-of-range indices).
+    pub fn ids_at(&self, indices: &[usize]) -> Vec<String> {
+        indices
+            .iter()
+            .filter_map(|index| self.blocks.get(*index))
+            .map(|block| block.id.clone())
+            .collect()
+    }
+
     pub fn block_count(&self) -> usize {
         self.blocks.len()
     }
@@ -1267,6 +1286,8 @@ impl EditorDocument {
         let Some(block) = self.blocks.get_mut(index) else {
             return;
         };
+        // The original's `retyped` builds the table from the block's OLD html, so read it first.
+        let original_html = block.html.clone();
         let old_type = block.block_type;
         block.html = match block_type {
             BlockType::Divider | BlockType::Table => String::new(),
@@ -1284,14 +1305,14 @@ impl EditorDocument {
                         .join("<br>")
                 })
                 .unwrap_or_default(),
-            _ => flatten_heading_breaks(&block.html, block_type),
+            _ => flatten_heading_breaks(&original_html, block_type),
         };
         block.table = match block_type {
             BlockType::Table => Some(
                 block
                     .table
                     .clone()
-                    .unwrap_or_else(|| gn_core::block_model::new_table_data(&block.html)),
+                    .unwrap_or_else(|| gn_core::block_model::new_table_data(&original_html)),
             ),
             _ => None,
         };
@@ -1342,6 +1363,505 @@ impl EditorDocument {
         self.record(EditKind::Structural);
         self.blocks[index].color = color.filter(|c| *c != gn_core::block_model::BlockColor::Default);
         self.coalesce = None;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Block-menu / slash-menu operations (pass 2)
+    // ---------------------------------------------------------------------------------------
+
+    /// Insert an empty text block after `index`'s whole subtree (`addBlockBelow`), returning the new
+    /// index. The caller focuses it and opens the slash menu.
+    pub fn insert_block_after(&mut self, index: usize) -> Option<usize> {
+        if index >= self.blocks.len() {
+            return None;
+        }
+        let depth = self.blocks[index].depth_or_zero();
+        let mut inserted = self.blocks.len();
+        let mut at = index + 1;
+        while at < self.blocks.len() && self.blocks[at].depth_or_zero() > depth {
+            at += 1;
+        }
+        let before = self.snapshot_blocks();
+        self.record(EditKind::Structural);
+        let mut block = new_block(BlockType::Text, "");
+        block.depth = Some(depth);
+        block.blank_before = None;
+        self.blocks.insert(at, block);
+        inserted = at;
+        self.commit_structural(before);
+        self.selection = Selection::collapsed(Cursor::new(inserted, 0));
+        self.marked = None;
+        Some(inserted)
+    }
+
+    /// Apply a slash-menu row: delete the trigger + query (`range`) from the block and turn the
+    /// block into `block_type`, following `applySlashItem` in the original.
+    ///
+    /// * a divider turns the emptied block into the rule and leaves a fresh paragraph below it (or,
+    ///   with text after the caret, keeps that text and inserts the rule below);
+    /// * a table starts from the text after the caret as its first cell;
+    /// * an image becomes an empty image placeholder carrying that text as alt (file insertion is a
+    ///   later pass — see `docs/BLOCK_EDITOR_STATUS`);
+    /// * everything else keeps the text after the caret as the block's new content.
+    ///
+    /// Returns the cursor to place after the change.
+    pub fn apply_slash_item(
+        &mut self,
+        block: usize,
+        range: Range<usize>,
+        block_type: BlockType,
+    ) -> Option<Cursor> {
+        if block >= self.blocks.len() {
+            return None;
+        }
+        let before = self.snapshot_blocks();
+        self.record(EditKind::Structural);
+        self.marked = None;
+
+        let doc = self.inline_doc_owned(block);
+        let len = doc.text().len();
+        let start = range.start.min(len);
+        let end = range.end.min(len).max(start);
+        let rest_doc = Self::slice_doc(&doc, end..len);
+        let rest_html = if rest_doc.is_empty() {
+            String::new()
+        } else {
+            rest_doc.to_html()
+        };
+        let rest_text = rest_doc.text();
+        let mut head = doc;
+        head.apply_edit(start, end, "");
+
+        if block_type == BlockType::Divider {
+            if rest_html.is_empty() {
+                // The emptied line becomes the rule; a paragraph takes the caret.
+                let id = self.blocks[block].id.clone();
+                self.docs.remove(&id);
+                let depth = self.blocks[block].depth_or_zero();
+                let mut divider = new_block(BlockType::Divider, "");
+                divider.depth = Some(depth);
+                divider.id = id;
+                self.blocks[block] = divider;
+                let mut next = new_block(BlockType::Text, "");
+                next.depth = Some(depth);
+                next.blank_before = None;
+                self.blocks.insert(block + 1, next);
+                self.commit_structural(before);
+                self.selection = Selection::collapsed(Cursor::new(block + 1, 0));
+                return Some(Cursor::new(block + 1, 0));
+            }
+            // Text after the caret stays, and the rule + a paragraph follow it.
+            self.set_inline(block, rest_doc);
+            let depth = self.blocks[block].depth_or_zero();
+            let mut divider = new_block(BlockType::Divider, "");
+            divider.depth = Some(depth);
+            divider.blank_before = None;
+            let mut next = new_block(BlockType::Text, "");
+            next.depth = Some(depth);
+            next.blank_before = None;
+            self.blocks.insert(block + 1, divider);
+            self.blocks.insert(block + 2, next);
+            self.commit_structural(before);
+            self.selection = Selection::collapsed(Cursor::new(block + 2, 0));
+            return Some(Cursor::new(block + 2, 0));
+        }
+
+        let target = &mut self.blocks[block];
+        let old_type = target.block_type;
+        target.block_type = block_type;
+        target.checked = None;
+        target.collapsed = None;
+        if block_type != BlockType::Numbered {
+            target.list_start = None;
+        }
+        match block_type {
+            BlockType::Table => {
+                target.html = String::new();
+                target.table = Some(gn_core::block_model::new_table_data(&rest_html));
+            }
+            BlockType::Image => {
+                target.html = String::new();
+                target.table = None;
+                target.image = Some(gn_core::block_model::ImageData {
+                    src: String::new(),
+                    alt: (!rest_text.is_empty()).then_some(rest_text.clone()),
+                    width: None,
+                    height: None,
+                });
+            }
+            BlockType::Code => {
+                target.html = rest_html.clone();
+                target.table = None;
+            }
+            _ => {
+                target.html = if old_type == BlockType::Table {
+                    // A table's cells become the text, exactly as `turnInto` does.
+                    target
+                        .table
+                        .as_ref()
+                        .map(|table| {
+                            table
+                                .cells
+                                .iter()
+                                .flatten()
+                                .filter(|cell| !cell.is_empty())
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join("<br>")
+                        })
+                        .unwrap_or_else(|| rest_html.clone())
+                } else {
+                    rest_html.clone()
+                };
+                target.table = None;
+            }
+        }
+        let id = self.blocks[block].id.clone();
+        self.docs.remove(&id);
+        if block_type != BlockType::Code {
+            // Code keeps literal text: the cached parse of the old inline markup is not valid there.
+            let inline = if self.blocks[block].html.is_empty() {
+                InlineDoc::default()
+            } else {
+                InlineDoc::parse(&self.blocks[block].html)
+            };
+            self.docs.insert(id, Rc::new(inline));
+        }
+        self.blocks = settle_gaps(std::mem::take(&mut self.blocks), block);
+        self.commit_structural(before);
+        let cursor = Cursor::new(block, 0);
+        self.selection = Selection::collapsed(cursor);
+        Some(cursor)
+    }
+
+    /// Turn specific blocks into `block_type` (the block menu / slash menu / selection toolbar),
+    /// recording one undo step for the whole batch. Returns whether anything changed.
+    pub fn set_block_type_at(&mut self, ids: &[String], block_type: BlockType) -> bool {
+        let indices: Vec<usize> = ids
+            .iter()
+            .filter_map(|id| self.block_index(id))
+            .filter(|index| self.is_visible(*index))
+            .collect();
+        if indices.is_empty() {
+            return false;
+        }
+        let before = self.snapshot_blocks();
+        let mut next = self.blocks.clone();
+        for index in indices {
+            self.retype_into(&mut next, index, block_type);
+        }
+        if next == self.blocks {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        self.blocks = settle_gaps_each(next, ids);
+        self.commit_structural(before);
+        self.marked = None;
+        true
+    }
+
+    /// The dirty half of `retype_block`, over a detached document (so a batch can be compared with
+    /// the pre-edit blocks before anything is recorded).
+    fn retype_into(&mut self, blocks: &mut [Block], index: usize, block_type: BlockType) {
+        if index >= blocks.len() {
+            return;
+        }
+        // Read the pre-edit content first: the new table's first cell is the block's OLD text.
+        let original_html = blocks[index].html.clone();
+        let old_type = blocks[index].block_type;
+        blocks[index].html = match block_type {
+            BlockType::Divider | BlockType::Table => String::new(),
+            _ if old_type == BlockType::Table => blocks[index]
+                .table
+                .as_ref()
+                .map(|table| {
+                    table
+                        .cells
+                        .iter()
+                        .flatten()
+                        .filter(|cell| !cell.is_empty())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("<br>")
+                })
+                .unwrap_or_default(),
+            _ => flatten_heading_breaks(&original_html, block_type),
+        };
+        blocks[index].table = match block_type {
+            BlockType::Table => Some(
+                blocks[index]
+                    .table
+                    .clone()
+                    .unwrap_or_else(|| gn_core::block_model::new_table_data(&original_html)),
+            ),
+            _ => None,
+        };
+        blocks[index].block_type = block_type;
+        blocks[index].checked = None;
+        blocks[index].collapsed = None;
+        if block_type != BlockType::Numbered {
+            blocks[index].list_start = None;
+        }
+        let id = blocks[index].id.clone();
+        self.docs.remove(&id);
+    }
+
+    /// Set (or clear, with `BlockColor::Default`) a colour on specific blocks. Colour-less kinds
+    /// (code, table, divider, image) are skipped — the original refuses them too.
+    pub fn set_block_colors(
+        &mut self,
+        ids: &[String],
+        color: gn_core::block_model::BlockColor,
+    ) -> bool {
+        if ids.is_empty() {
+            return false;
+        }
+        let applied = (color != gn_core::block_model::BlockColor::Default).then_some(color);
+        let mut changed = false;
+        for id in ids {
+            if let Some(index) = self.block_index(id) {
+                if !crate::ui::block_editor::menus::can_carry_color(self.blocks[index].block_type) {
+                    continue;
+                }
+                if self.blocks[index].color != applied {
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        for id in ids {
+            if let Some(index) = self.block_index(id) {
+                if crate::ui::block_editor::menus::can_carry_color(self.blocks[index].block_type) {
+                    self.blocks[index].color = applied;
+                }
+            }
+        }
+        self.coalesce = None;
+        true
+    }
+
+    /// Duplicate the selected blocks (and their subtrees) in place, minting fresh ids; returns the
+    /// copy ids in document order (`duplicateBlocks`).
+    pub fn duplicate_blocks(&mut self, ids: &[String], select_copies: bool) -> Vec<String> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let before = self.snapshot_blocks();
+        let groups =
+            gn_core::block_model::duplicate_block_groups(&self.blocks, ids, gn_core::block_model::uid);
+        if groups.copies.is_empty() {
+            return Vec::new();
+        }
+        self.record(EditKind::Structural);
+        self.blocks = groups.blocks;
+        let copy_ids: Vec<String> = groups.copies.iter().map(|block| block.id.clone()).collect();
+        self.commit_structural(before);
+        self.marked = None;
+        if !select_copies {
+            // Focus the last VISIBLE copy (a hidden child has nothing to focus); the caller may
+            // override this with a block selection.
+            let visible = self.visible_indices();
+            if let Some(last) = self
+                .blocks
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(index, block)| visible.contains(index) && copy_ids.contains(&block.id))
+                .map(|(index, _)| index)
+            {
+                if self.blocks[last].is_editable() {
+                    let len = self.text_of(last).len();
+                    self.selection = Selection::collapsed(Cursor::new(last, len));
+                }
+            }
+        }
+        copy_ids
+    }
+
+    /// Delete blocks and their subtrees, keeping the document non-empty and the caret somewhere
+    /// sensible (`removeBlocks`). Returns the ids that were removed.
+    pub fn delete_blocks(&mut self, ids: &std::collections::HashSet<String>) -> Vec<String> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let removed: std::collections::HashSet<String> =
+            gn_core::block_model::expand_block_ids(&self.blocks, ids.iter().cloned());
+        let first = self
+            .blocks
+            .iter()
+            .position(|block| removed.contains(&block.id));
+        let Some(first) = first else {
+            return Vec::new();
+        };
+        let before = self.snapshot_blocks();
+        self.record(EditKind::Structural);
+        let removed_ids: Vec<String> = removed.iter().cloned().collect();
+        for id in &removed_ids {
+            self.docs.remove(id);
+        }
+        self.blocks.retain(|block| !removed.contains(&block.id));
+        if self.blocks.is_empty() {
+            self.blocks.push(new_block(BlockType::Text, ""));
+        }
+        self.commit_structural(before);
+        // The caret goes to the nearest editable block BEFORE the removed run (the original), else
+        // the first editable block left.
+        let target = (0..first)
+            .rev()
+            .find(|index| self.blocks.get(*index).is_some_and(Block::is_editable))
+            .or_else(|| self.blocks.iter().position(Block::is_editable))
+            .unwrap_or(0);
+        let len = self.text_of(target).len();
+        self.selection = Selection::collapsed(Cursor::new(target, len));
+        self.marked = None;
+        self.coalesce = None;
+        removed_ids
+    }
+
+    /// Move a block selection's roots by one sibling position (`moveSelectedBlocks`); whole
+    /// subtrees travel with their root. Returns whether anything moved.
+    pub fn move_block_roots(&mut self, roots: &[String], direction: i32) -> bool {
+        let Some(first) = roots
+            .iter()
+            .filter_map(|id| self.block_index(id))
+            .min()
+        else {
+            return false;
+        };
+        let Some(last) = roots
+            .iter()
+            .filter_map(|id| self.block_index(id))
+            .max()
+        else {
+            return false;
+        };
+        let visible = self.visible_indices();
+        let is_visible = |index: usize| visible.binary_search(&index).is_ok();
+        let first_depth = self.blocks[first].depth_or_zero();
+        let last_depth = self.blocks[last].depth_or_zero();
+        let (target_index, edge) = if direction < 0 {
+            // The nearest VISIBLE sibling above (a block at a greater depth would be a descendant
+            // of a previous root; one inside its subtree is not a sibling).
+            let Some(target) = (0..first)
+                .rev()
+                .find(|index| is_visible(*index) && self.blocks[*index].depth_or_zero() <= first_depth)
+            else {
+                return false;
+            };
+            (target, gn_core::block_model::DropEdge::Before)
+        } else {
+            // Past the END of the last subtree first, or the target would be its own child.
+            let mut after = last + 1;
+            while after < self.blocks.len() && self.blocks[after].depth_or_zero() > last_depth {
+                after += 1;
+            }
+            while after < self.blocks.len()
+                && !(is_visible(after) && self.blocks[after].depth_or_zero() <= last_depth)
+            {
+                after += 1;
+            }
+            if after >= self.blocks.len() {
+                return false;
+            }
+            (after, gn_core::block_model::DropEdge::After)
+        };
+        let target_id = self.blocks[target_index].id.clone();
+        let before = self.snapshot_blocks();
+        let focus_id = self.blocks.get(self.caret().block).map(|block| block.id.clone());
+        let focus_offset = self.caret().offset;
+        let moved = gn_core::block_model::move_block_subtrees(&self.blocks, roots, &target_id, edge);
+        if moved == self.blocks {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        self.blocks = normalize_depths(&moved);
+        self.commit_structural(before);
+        if let Some(id) = focus_id {
+            if let Some(index) = self.block_index(&id) {
+                let offset = focus_offset.min(self.text_of(index).len());
+                self.selection = Selection::collapsed(Cursor::new(index, offset));
+            }
+        }
+        self.marked = None;
+        true
+    }
+
+    /// Tab / Shift-Tab over a block selection: indent/outdent only the selection's roots (each
+    /// carries its subtree), recording one undo step. Returns whether anything moved.
+    pub fn change_block_depths(&mut self, ids: &[String], direction: i32) -> bool {
+        if ids.is_empty() || direction == 0 {
+            return false;
+        }
+        let set: std::collections::HashSet<String> = ids.iter().cloned().collect();
+        let roots = selection_roots(&self.blocks, &set);
+        if roots.is_empty() {
+            return false;
+        }
+        let before = self.snapshot_blocks();
+        let mut next = self.blocks.clone();
+        let mut changed = false;
+        for root in &roots {
+            let updated = change_block_depth(&next, root, direction);
+            if updated != next {
+                changed = true;
+                next = updated;
+            }
+        }
+        if !changed {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        self.blocks = normalize_depths(&next);
+        for root in &roots {
+            if let Some(index) = self.block_index(root) {
+                self.blocks[index].blank_before = None;
+                if !self.is_visible(index) {
+                    self.reveal_toggle_ancestors(index);
+                }
+            }
+        }
+        self.commit_structural(before);
+        let offset = self.caret().offset;
+        if let Some(block) = roots.first().and_then(|root| self.block_index(root)) {
+            let offset = offset.min(self.text_of(block).len());
+            self.selection = Selection::collapsed(Cursor::new(block, offset));
+        }
+        self.marked = None;
+        true
+    }
+
+    /// Move the given blocks to either side of `target_id` (a drag/drop commit). Returns whether
+    /// anything moved.
+    pub fn move_block_ids(
+        &mut self,
+        ids: &[String],
+        target_id: &str,
+        edge: gn_core::block_model::DropEdge,
+    ) -> bool {
+        if ids.is_empty() || !self.blocks.iter().any(|block| block.id == target_id) {
+            return false;
+        }
+        let before = self.snapshot_blocks();
+        let focus_id = self.blocks.get(self.caret().block).map(|block| block.id.clone());
+        let focus_offset = self.caret().offset;
+        let moved = gn_core::block_model::move_block_subtrees(&self.blocks, ids, target_id, edge);
+        if moved == self.blocks {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        self.blocks = normalize_depths(&moved);
+        self.commit_structural(before);
+        if let Some(id) = focus_id {
+            if let Some(index) = self.block_index(&id) {
+                let offset = focus_offset.min(self.text_of(index).len());
+                self.selection = Selection::collapsed(Cursor::new(index, offset));
+            }
+        }
+        self.marked = None;
+        true
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1812,6 +2332,16 @@ fn is_yfm_container(block: &Block) -> bool {
 /// inherited can make the file mean something else (a paragraph written straight under a list item
 /// is that item's lazy continuation, two paragraphs with no gap are one, and a numbered item not
 /// starting at 1 cannot interrupt a paragraph). Those gaps go back to the serialiser's default.
+/// `settle_gaps` for each block id in turn (a batch turn-into settles every block it touched).
+fn settle_gaps_each(mut blocks: Vec<Block>, ids: &[String]) -> Vec<Block> {
+    for id in ids {
+        if let Some(index) = blocks.iter().position(|block| &block.id == id) {
+            blocks = settle_gaps(blocks, index);
+        }
+    }
+    blocks
+}
+
 pub fn settle_gaps(mut blocks: Vec<Block>, id: usize) -> Vec<Block> {
     if id >= blocks.len() {
         return blocks;
@@ -2818,5 +3348,251 @@ mod tests {
         let doc = doc_from(vec![text("one"), typed(BlockType::Divider, ""), text("two")]);
         assert_eq!(doc.previous_editable_block(2), Some(0));
         assert_eq!(doc.next_editable_block(0), Some(2));
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Pass-2 block-menu / slash-menu operations
+    // -------------------------------------------------------------------------------------
+
+    #[test]
+    fn slash_item_deletes_the_typed_query_and_converts_the_block() {
+        let mut doc = doc_from(vec![text("/h1 Title")]);
+        // Typed `/h1` then a space: the menu applies heading 1 to everything after the trigger.
+        doc.apply_slash_item(0, 0..4, BlockType::Heading1);
+        assert_eq!(doc.blocks()[0].block_type, BlockType::Heading1);
+        assert_eq!(plain(&mut doc, 0), "Title");
+        assert_eq!(doc.caret(), Cursor::new(0, 0));
+        // One undo step puts the line and its text back.
+        doc.undo();
+        assert_eq!(doc.blocks()[0].block_type, BlockType::Text);
+        assert_eq!(plain(&mut doc, 0), "/h1 Title");
+    }
+
+    #[test]
+    fn slash_divider_on_an_empty_remainder_leaves_a_paragraph_below() {
+        let mut doc = doc_from(vec![text("/divider")]);
+        doc.apply_slash_item(0, 0..8, BlockType::Divider);
+        assert_eq!(doc.blocks()[0].block_type, BlockType::Divider);
+        assert_eq!(doc.block_count(), 2);
+        assert_eq!(doc.blocks()[1].block_type, BlockType::Text);
+        assert_eq!(doc.caret(), Cursor::new(1, 0));
+    }
+
+    #[test]
+    fn slash_divider_keeps_text_after_the_caret() {
+        let mut doc = doc_from(vec![text("/hr keep me")]);
+        // `/hr` up to the space is the range; "keep me" stays in the block.
+        doc.apply_slash_item(0, 0..4, BlockType::Divider);
+        assert_eq!(doc.blocks()[0].block_type, BlockType::Text);
+        assert_eq!(plain(&mut doc, 0), "keep me");
+        assert_eq!(doc.blocks()[1].block_type, BlockType::Divider);
+        assert_eq!(doc.blocks()[2].block_type, BlockType::Text);
+        assert_eq!(doc.caret(), Cursor::new(2, 0));
+    }
+
+    #[test]
+    fn slash_table_uses_the_remainder_as_its_first_cell() {
+        let mut doc = doc_from(vec![text("/table cell A")]);
+        doc.apply_slash_item(0, 0..7, BlockType::Table);
+        let block = &doc.blocks()[0];
+        assert_eq!(block.block_type, BlockType::Table);
+        let table = block.table.as_ref().expect("table data");
+        assert_eq!(table.cells[0][0], "cell A");
+        assert_eq!(table.cells.len(), 2);
+        assert_eq!(doc.caret(), Cursor::new(0, 0));
+    }
+
+    #[test]
+    fn slash_code_keeps_the_remainder_literally() {
+        let mut doc = doc_from(vec![text("/code")]);
+        doc.apply_slash_item(0, 0..5, BlockType::Code);
+        assert_eq!(doc.blocks()[0].block_type, BlockType::Code);
+        assert_eq!(plain(&mut doc, 0), "");
+        assert_eq!(doc.caret(), Cursor::new(0, 0));
+    }
+
+    #[test]
+    fn slash_image_becomes_a_placeholder_with_alt_text() {
+        let mut doc = doc_from(vec![text("/image cat")]);
+        doc.apply_slash_item(0, 0..7, BlockType::Image);
+        let block = &doc.blocks()[0];
+        assert_eq!(block.block_type, BlockType::Image);
+        assert_eq!(
+            block.image.as_ref().and_then(|image| image.alt.clone()).as_deref(),
+            Some("cat")
+        );
+        assert_eq!(block.html, "");
+    }
+
+    #[test]
+    fn turn_into_specific_blocks_keeps_content_and_records_one_undo_step() {
+        let mut doc = doc_from(vec![
+            text("plain"),
+            typed(BlockType::Todo, "task"),
+            text("other"),
+        ]);
+        doc.toggle_checked(1);
+        assert_eq!(doc.blocks()[1].checked, Some(true));
+        let ids = doc.ids_at(&[0, 1]);
+        assert!(doc.set_block_type_at(&ids, BlockType::Heading2));
+        assert_eq!(doc.blocks()[0].block_type, BlockType::Heading2);
+        assert_eq!(plain(&mut doc, 0), "plain");
+        assert_eq!(doc.blocks()[1].block_type, BlockType::Heading2);
+        assert_eq!(doc.blocks()[1].checked, None);
+        assert_eq!(plain(&mut doc, 1), "task");
+        // The unrelated block is untouched.
+        assert_eq!(doc.blocks()[2].block_type, BlockType::Text);
+        doc.undo();
+        assert_eq!(doc.blocks()[0].block_type, BlockType::Text);
+        assert_eq!(doc.blocks()[1].block_type, BlockType::Todo);
+        assert_eq!(doc.blocks()[1].checked, Some(true));
+    }
+
+    #[test]
+    fn turn_into_a_table_takes_its_cells_from_the_text() {
+        let mut doc = doc_from(vec![text("alpha beta")]);
+        let ids = doc.ids_at(&[0]);
+        assert!(doc.set_block_type_at(&ids, BlockType::Table));
+        assert_eq!(doc.blocks()[0].block_type, BlockType::Table);
+        assert_eq!(doc.blocks()[0].table.as_ref().unwrap().cells[0][0], "alpha beta");
+        // Turning it back into text returns the cells.
+        assert!(doc.set_block_type_at(&ids, BlockType::Text));
+        assert_eq!(plain(&mut doc, 0), "alpha beta");
+    }
+
+    #[test]
+    fn block_colours_apply_to_text_blocks_and_skip_colour_less_ones() {
+        let mut doc = doc_from(vec![
+            typed(BlockType::Bulleted, "item"),
+            typed(BlockType::Code, "let x = 1;"),
+            text("para"),
+        ]);
+        let ids = doc.ids_at(&[0, 1, 2]);
+        assert!(doc.set_block_colors(&ids, BlockColor::RedBackground));
+        assert_eq!(doc.blocks()[0].color, Some(BlockColor::RedBackground));
+        // A code block cannot carry a colour.
+        assert_eq!(doc.blocks()[1].color, None);
+        assert_eq!(doc.blocks()[2].color, Some(BlockColor::RedBackground));
+        // Default clears it everywhere, and a second identical call is a no-op.
+        assert!(doc.set_block_colors(&ids, BlockColor::Default));
+        assert_eq!(doc.blocks()[0].color, None);
+        assert!(!doc.set_block_colors(&ids, BlockColor::Default));
+        doc.undo();
+        assert_eq!(doc.blocks()[0].color, Some(BlockColor::RedBackground));
+    }
+
+    #[test]
+    fn duplicate_blocks_copies_the_subtree_with_fresh_ids() {
+        let mut parent = text("parent");
+        parent.depth = Some(0);
+        let mut child = text("child");
+        child.depth = Some(1);
+        let mut doc = doc_from(vec![parent, child, text("tail")]);
+        let ids = doc.ids_at(&[0]);
+        let copies = doc.duplicate_blocks(&ids, false);
+        assert_eq!(copies.len(), 2, "the subtree travels with its root");
+        assert_eq!(doc.block_count(), 5);
+        assert_eq!(doc.blocks()[0].id, ids[0]);
+        // The copies are inserted after the whole selected group, keeping its shape.
+        assert_eq!(doc.blocks()[2].html, "parent");
+        assert_eq!(doc.blocks()[2].depth_or_zero(), 0);
+        assert_eq!(doc.blocks()[3].html, "child");
+        assert_eq!(doc.blocks()[3].depth_or_zero(), 1);
+        assert!(doc.blocks()[2].id != doc.blocks()[0].id);
+        // The caret sits at the end of the last copy.
+        assert_eq!(doc.caret(), Cursor::new(3, 5));
+        doc.undo();
+        assert_eq!(doc.block_count(), 3);
+    }
+
+    #[test]
+    fn delete_blocks_removes_subtrees_and_keeps_a_document() {
+        let mut parent = text("parent");
+        parent.depth = Some(0);
+        let mut child = text("child");
+        child.depth = Some(1);
+        let mut doc = doc_from(vec![text("before"), parent, child, text("after")]);
+        let ids: std::collections::HashSet<String> = doc.ids_at(&[1]).into_iter().collect();
+        let removed = doc.delete_blocks(&ids);
+        assert_eq!(removed.len(), 2);
+        assert_eq!(doc.block_count(), 2);
+        assert_eq!(doc.blocks()[0].html, "before");
+        assert_eq!(doc.blocks()[1].html, "after");
+        // The caret is at the end of the surviving block before the deleted run.
+        assert_eq!(doc.caret(), Cursor::new(0, 6));
+
+        let all: std::collections::HashSet<String> =
+            doc.blocks().iter().map(|block| block.id.clone()).collect();
+        doc.delete_blocks(&all);
+        assert_eq!(doc.block_count(), 1);
+        assert_eq!(doc.blocks()[0].block_type, BlockType::Text);
+        assert_eq!(doc.blocks()[0].html, "");
+    }
+
+    #[test]
+    fn insert_block_after_lands_past_the_subtree() {
+        let mut parent = text("parent");
+        parent.depth = Some(0);
+        let mut child = text("child");
+        child.depth = Some(1);
+        let mut doc = doc_from(vec![parent, child, text("tail")]);
+        let inserted = doc.insert_block_after(0).expect("inserted");
+        assert_eq!(inserted, 2);
+        assert_eq!(doc.block_count(), 4);
+        assert_eq!(doc.blocks()[2].block_type, BlockType::Text);
+        assert_eq!(doc.blocks()[2].html, "");
+        assert_eq!(doc.blocks()[2].depth_or_zero(), 0);
+        assert_eq!(doc.caret(), Cursor::new(2, 0));
+    }
+
+    #[test]
+    fn moving_block_roots_moves_whole_subtrees_among_siblings() {
+        let mut a = text("a");
+        a.depth = Some(0);
+        let mut a_child = text("a1");
+        a_child.depth = Some(1);
+        let mut b = text("b");
+        b.depth = Some(0);
+        let mut doc = doc_from(vec![a, a_child, b]);
+        caret_at(&mut doc, 0, 0);
+        let roots = vec![doc.blocks()[2].id.clone()];
+        assert!(doc.move_block_roots(&roots, -1));
+        assert_eq!(doc.blocks()[0].html, "b");
+        assert_eq!(doc.blocks()[1].html, "a");
+        assert_eq!(doc.blocks()[2].html, "a1");
+        assert_eq!(doc.depths(), vec![0, 0, 1]);
+        // Already at the top: a no-op, not a move into the neighbour's subtree.
+        assert!(!doc.move_block_roots(&roots, -1));
+        assert_eq!(doc.blocks()[0].html, "b");
+    }
+
+    #[test]
+    fn moving_blocks_by_id_lands_the_subtree_at_the_target_edge() {
+        let mut doc = doc_from(vec![text("a"), text("b"), text("c")]);
+        let ids = doc.ids_at(&[0]);
+        let target = doc.blocks()[2].id.clone();
+        assert!(doc.move_block_ids(&ids, &target, gn_core::block_model::DropEdge::After));
+        assert_eq!(blocks_html(&doc), vec!["b", "c", "a"]);
+        // Dropping a block next to itself changes nothing.
+        let ids = doc.ids_at(&[0]);
+        let target = doc.blocks()[0].id.clone();
+        assert!(!doc.move_block_ids(&ids, &target, gn_core::block_model::DropEdge::Before));
+        doc.undo();
+        assert_eq!(blocks_html(&doc), vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn block_menu_operations_record_undo_steps() {
+        let mut doc = doc_from(vec![text("one"), text("two")]);
+        let ids = doc.ids_at(&[0]);
+        let copies = doc.duplicate_blocks(&ids, false);
+        assert_eq!(copies.len(), 1);
+        doc.undo();
+        assert_eq!(doc.block_count(), 2);
+        let ids: std::collections::HashSet<String> = doc.ids_at(&[1]).into_iter().collect();
+        doc.delete_blocks(&ids);
+        assert_eq!(doc.block_count(), 1);
+        doc.undo();
+        assert_eq!(doc.block_count(), 2);
     }
 }

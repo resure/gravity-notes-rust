@@ -59,6 +59,7 @@ use gn_core::block_model::{
 };
 use gn_core::markdown;
 
+use crate::storage::Store;
 use crate::theme::{self, EditorFont, MONO_FONT, Theme, UI_FONT};
 use crate::ui::glyph::glyph;
 use crate::ui::inline::{self, InlineDoc, LinkKind, Run, resolve_style};
@@ -199,7 +200,13 @@ impl PreviewMode {
 /// };
 /// ui::preview::render(&theme, &markdown, mode, cx)
 /// ```
-pub fn render(theme: &Theme, markdown: &str, mode: PreviewMode, cx: &App) -> AnyElement {
+pub fn render(
+    theme: &Theme,
+    markdown: &str,
+    mode: PreviewMode,
+    store: Option<&Store>,
+    cx: &mut App,
+) -> AnyElement {
     let column = theme.text_width.column();
     let mut root = div()
         .flex()
@@ -228,7 +235,7 @@ pub fn render(theme: &Theme, markdown: &str, mode: PreviewMode, cx: &App) -> Any
             let code_face =
                 face_metrics(cx, &mono, body_size * CODE_SIZE_FACTOR, FontWeight::NORMAL);
             let preview = Preview::new(
-                theme, &blocks, available, family, mono, body_face, code_face,
+                theme, &blocks, available, family, mono, body_face, code_face, store,
             );
             let children = preview.render_range(&blocks, 0..blocks.len(), 0, true, cx);
             root.children(children).into_any_element()
@@ -263,6 +270,8 @@ struct Preview<'a> {
     /// count hierarchically (`2.1. `), unlike the editor's flat per-depth numbers (`2. `).
     markers: BTreeMap<String, String>,
     table_width: Option<f32>,
+    /// The workspace store, for resolving `Attachments/…` image bytes (None on standalone surfaces).
+    store: Option<&'a Store>,
 }
 
 /// A block's natural vertical margins, before adjacent margins are collapsed.
@@ -281,6 +290,7 @@ impl<'a> Preview<'a> {
         mono: SharedString,
         body_face: FaceMetrics,
         code_face: FaceMetrics,
+        store: Option<&'a Store>,
     ) -> Self {
         let font = theme.editor_font;
         let body = font.size();
@@ -298,6 +308,7 @@ impl<'a> Preview<'a> {
             markers: numbered_markers(blocks),
             numbers: block_model::list_numbers(blocks),
             table_width,
+            store,
         }
     }
 
@@ -313,7 +324,7 @@ impl<'a> Preview<'a> {
         range: Range<usize>,
         depth_base: i32,
         first_in_container: bool,
-        cx: &App,
+        cx: &mut App,
     ) -> Vec<AnyElement> {
         let mut elements: Vec<AnyElement> = Vec::new();
         let mut previous_bottom = 0.0f32;
@@ -351,7 +362,7 @@ impl<'a> Preview<'a> {
     }
 
     /// One non-list block. Lists are rendered as a run (`list_run`), containers recurse.
-    fn block_element(&self, block: &Block, depth: usize, cx: &App) -> AnyElement {
+    fn block_element(&self, block: &Block, depth: usize, cx: &mut App) -> AnyElement {
         let indent = depth as f32 * LIST_INDENT;
         let element = match block.block_type {
             BlockType::Heading1
@@ -374,7 +385,7 @@ impl<'a> Preview<'a> {
                 .h(px(DIVIDER_HEIGHT))
                 .bg(self.theme.line)
                 .into_any_element(),
-            BlockType::Image => self.image(block, indent),
+            BlockType::Image => self.image(block, indent, cx),
             // A list item reached outside a run (malformed nesting): draw it as a plain row.
             BlockType::Bulleted | BlockType::Numbered | BlockType::Todo => {
                 self.list_item(block, depth)
@@ -392,7 +403,7 @@ impl<'a> Preview<'a> {
         index: usize,
         end: usize,
         depth_base: i32,
-        cx: &App,
+        cx: &mut App,
     ) -> AnyElement {
         let block = &blocks[index];
         let child_depth = block.depth_or_zero() + 1;
@@ -911,8 +922,35 @@ impl<'a> Preview<'a> {
     /// Images are placeholders until the attachment store can hand the preview real pixels: a
     /// rounded box in the code wash with the picture glyph and the alt text, sized to the width
     /// the note recorded (or the full text column).
-    fn image(&self, block: &Block, indent: f32) -> AnyElement {
+    fn image(&self, block: &Block, indent: f32, cx: &mut App) -> AnyElement {
         let image = block.image.clone().unwrap_or_default();
+        // A workspace attachment renders as real pixels when the store is available; external and
+        // unknown sources keep the labelled placeholder below.
+        if let Some(store) = self.store {
+            if crate::ui::images::is_attachment_ref(&image.src) {
+                let cap = self.table_width.unwrap_or(760.0);
+                let max_width = image
+                    .width
+                    .map(|width| (width as f32).min(cap))
+                    .unwrap_or(cap);
+                let alt = image.alt.clone().unwrap_or_default();
+                return div()
+                    .w_full()
+                    .ml(px(indent))
+                    .flex()
+                    .flex_col()
+                    .child(crate::ui::images::render_image(
+                        self.theme,
+                        store,
+                        &image.src,
+                        &alt,
+                        max_width,
+                        None,
+                        cx,
+                    ))
+                    .into_any_element();
+            }
+        }
         let alt = image
             .alt
             .as_deref()

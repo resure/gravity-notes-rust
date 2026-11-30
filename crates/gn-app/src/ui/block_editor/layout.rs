@@ -27,6 +27,7 @@ use gpui::{
 use gn_core::block_model::{Block, BlockType, ColumnAlign, TableData};
 
 use super::document::EditorDocument;
+use super::menus;
 use super::styles::{self, BlockStyle};
 use super::BlockEditorOptions;
 use crate::theme::NoteColor;
@@ -513,6 +514,10 @@ pub struct DocLayout {
     pub content_left: Pixels,
     /// Width of the text area (column width minus both gutters).
     pub content_width: Pixels,
+    /// The page gutter (`--editor-gutter`); the hover handles live inside it.
+    pub gutter: Pixels,
+    /// The width the document was laid out for (the visible rectangle for menu placement).
+    pub viewport_width: Pixels,
 }
 
 /// A chrome element that swallows a click before it reaches the text (to-do box, toggle arrow).
@@ -550,6 +555,125 @@ impl DocLayout {
             ),
         };
         Some(Bounds::new(point(x, y), size(px(1.5), height)))
+    }
+
+    /// The block under a y coordinate (the nearest one when the point falls in a gap between
+    /// blocks), in document coordinates.
+    pub fn block_at_point(&self, position: Point<Pixels>) -> Option<&BlockLayout> {
+        if self.blocks.is_empty() {
+            return None;
+        }
+        let y = position.y;
+        let split_at = self.blocks.partition_point(|block| block.top <= y);
+        let candidates = [
+            split_at.saturating_sub(1).min(self.blocks.len() - 1),
+            split_at.min(self.blocks.len() - 1),
+        ];
+        let mut chosen = self.blocks.len() - 1;
+        let mut best = f32::INFINITY;
+        for candidate in candidates {
+            let block = &self.blocks[candidate];
+            let distance = if y < block.top {
+                f32::from(block.top - y)
+            } else if y > block.top + block.height {
+                f32::from(y - block.top - block.height)
+            } else {
+                0.0
+            };
+            if distance < best {
+                best = distance;
+                chosen = candidate;
+            }
+        }
+        self.blocks.get(chosen)
+    }
+
+    /// The block's body rectangle: from its (depth-inset) left edge to the end of the text column,
+    /// like `.block-body` inside `.block`. A block colour and the selection wash both fill it.
+    pub fn block_body_rect(&self, block: &BlockLayout) -> Bounds<Pixels> {
+        let left = block.left(self);
+        let right = self.content_left + self.content_width;
+        Bounds::new(
+            point(left, block.top),
+            size(px(f32::from(right - left).max(0.0)), block.height),
+        )
+    }
+
+    /// The block's text-column right edge (where a code block's wash ends).
+    pub fn text_right(&self) -> Pixels {
+        self.content_left + self.content_width
+    }
+
+    /// Vertical centre of the gutter furniture: the block's first line box (per-type offsets from
+    /// `--gn-handle-top`).
+    pub fn handle_top(&self, block: &BlockLayout) -> Pixels {
+        let offset = styles::handle_top_offset(block.block_type)
+            + (block.style.line_height - styles::HANDLE_HEIGHT) / 2.0;
+        block.top + px(offset)
+    }
+
+    /// The 14x20 drag handle in the left margin (`x = block.left - 5 - 14`).
+    pub fn handle_rect(&self, block: &BlockLayout) -> Bounds<Pixels> {
+        let left = block.left(self) - px(styles::HANDLE_RIGHT_PAD + styles::HANDLE_WIDTH);
+        Bounds::new(
+            point(left, self.handle_top(block)),
+            size(px(styles::HANDLE_WIDTH), px(styles::HANDLE_HEIGHT)),
+        )
+    }
+
+    /// The plus button just left of the drag handle (the task's "add block" gutter control).
+    pub fn plus_rect(&self, block: &BlockLayout) -> Bounds<Pixels> {
+        let handle = self.handle_rect(block);
+        let left = handle.left() - px(styles::HANDLE_WIDTH + styles::HANDLE_GAP);
+        Bounds::new(point(left, handle.top()), handle.size)
+    }
+
+    /// The hover target around the handle: the gutter and the gap below the block (`.handle-slot`).
+    pub fn handle_slot_rect(&self, block: &BlockLayout) -> Bounds<Pixels> {
+        let right = block.left(self);
+        let left = right - self.gutter - px(styles::HANDLE_SLOT_EXTRA);
+        let top = block.top;
+        let bottom = block.top + block.height + px(styles::HANDLE_SLOT_BOTTOM);
+        Bounds::new(point(left, top), size(right - left, bottom - top))
+    }
+
+    /// The drop target for a pointer in document coordinates (`findBlockDropTarget`).
+    pub fn drop_target(&self, position: Point<Pixels>) -> Option<menus::DropTarget> {
+        let rects: Vec<menus::BlockRect> = self
+            .blocks
+            .iter()
+            .map(|block| menus::BlockRect {
+                index: block.index,
+                left: f32::from(block.left(self)),
+                top: f32::from(block.top),
+                bottom: f32::from(block.top + block.height),
+            })
+            .collect();
+        let bounds = menus::RectF {
+            left: 0.0,
+            top: 0.0,
+            right: f32::from(self.viewport_width),
+            bottom: f32::from(self.height),
+        };
+        menus::find_drop_target(&rects, bounds, f32::from(position.x), f32::from(position.y))
+    }
+
+    /// The rectangle spanned by a run of blocks (first top, last bottom, text-column x range):
+    /// where the block-selection toolbar hangs from.
+    pub fn selection_bounds(&self, indices: &[usize]) -> Option<Bounds<Pixels>> {
+        let mut blocks = indices.iter().filter_map(|index| self.block(*index));
+        let first = blocks.next()?;
+        let mut top = first.top;
+        let mut bottom = first.top + first.height;
+        let mut left = first.left(self);
+        let mut right = self.text_right();
+        for block in blocks {
+            top = top.min(block.top);
+            bottom = bottom.max(block.top + block.height);
+            left = left.min(block.left(self));
+            right = right.max(block.left(self) + px(block.style.text_left));
+        }
+        Some(Bounds::new(point(left, top), size(right - left, bottom - top)))
     }
 
     /// The cursor nearest an element-local point (click / drag hit testing).
@@ -1043,6 +1167,8 @@ pub fn layout_document(
         height,
         content_left,
         content_width,
+        gutter,
+        viewport_width: available_width,
     })
 }
 

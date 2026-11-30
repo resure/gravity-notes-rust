@@ -111,24 +111,26 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> AnyElemen
             EditorMode::Blocks => preview_mode,
             EditorMode::Source => unreachable!(),
         };
-        let preview = crate::ui::preview::render(&theme, &session.content, mode, cx);
+        let store = state.active.as_ref().map(|active| &active.store);
+        let preview = crate::ui::preview::render(&theme, &session.content, mode, store, cx);
         column_div = column_div
             .child(title_row(state, cx))
             .when_some(conflict.clone(), |this, kind| {
                 this.child(conflict_banner(&theme, &kind, cx))
             })
-            .child(preview)
+            .child(preview);
+        pane = pane
+            .child(
+                div()
+                    .id("editor-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(column_div),
+            )
             .child(backlinks_panel(state, &theme, cx));
-        pane = pane.child(
-            div()
-                .id("editor-scroll")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(column_div),
-        );
     }
 
     pane.when(mode == EditorMode::Preview, |this| {

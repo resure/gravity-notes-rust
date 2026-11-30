@@ -40,6 +40,37 @@ pub const PAGE_PAD_TOP: f32 = 4.0;
 pub const PAGE_PAD_BOTTOM: f32 = 160.0;
 /// `.divider-wrap { padding: 6px 0 }` + the 1px rule.
 pub const DIVIDER_HEIGHT: f32 = 13.0;
+/// `.handle-btn` / `.drag-btn`: the drag handle is 14x20, the plus button beside it 14x20.
+pub const HANDLE_WIDTH: f32 = 14.0;
+pub const HANDLE_HEIGHT: f32 = 20.0;
+/// `.handle-slot_left { padding-right: 5px }` — the handle's right edge is 5px left of the block.
+pub const HANDLE_RIGHT_PAD: f32 = 5.0;
+/// `gap: 1px` between the plus button and the drag handle.
+pub const HANDLE_GAP: f32 = 1.0;
+/// The hover slot reaches `--editor-gutter + 24px` into the margin (and 8px below the block).
+pub const HANDLE_SLOT_EXTRA: f32 = 24.0;
+pub const HANDLE_SLOT_BOTTOM: f32 = 8.0;
+/// `.drag-btn::before` draws a 6-dot grip 11x15 (two columns, three rows, 2.6px dots).
+pub const HANDLE_GRIP_WIDTH: f32 = 11.0;
+pub const HANDLE_GRIP_HEIGHT: f32 = 15.0;
+pub const HANDLE_DOT: f32 = 2.6;
+/// The block-selection wash's corner radius (`.block.selected .block-body { border-radius: 4px }`).
+pub const SELECTION_RADIUS: f32 = 4.0;
+/// The drag insertion bar (`.drop-before::before`: height 4, radius 1, 3px from the edge).
+pub const DROP_INDICATOR_HEIGHT: f32 = 4.0;
+pub const DROP_INDICATOR_OFFSET: f32 = 3.0;
+
+/// The per-type vertical offset of the gutter handle (`editor.css`'s `--gn-handle-top`): these four
+/// are offset by their container rather than by a line box.
+pub fn handle_top_offset(block_type: BlockType) -> f32 {
+    match block_type {
+        BlockType::Callout => 16.0,
+        BlockType::Table => 8.0,
+        BlockType::Code => 32.0,
+        BlockType::Divider => -5.0,
+        _ => 0.0,
+    }
+}
 /// `.callout-wrap { padding: 16px 16px 16px 12px }`.
 pub const CALLOUT_PAD_Y: f32 = 16.0;
 pub const CALLOUT_PAD_LEFT: f32 = 12.0;
