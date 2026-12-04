@@ -139,6 +139,14 @@ fn main() {
                 ],
             },
             Menu {
+                name: "Help".into(),
+                items: vec![
+                    MenuItem::action("Keyboard Shortcuts", actions::OpenShortcuts),
+                    MenuItem::separator(),
+                    MenuItem::action("About Gravity Notes", actions::AboutApp),
+                ],
+            },
+            Menu {
                 name: "Window".into(),
                 items: vec![
                     MenuItem::action("Minimise", actions::MinimizeWindow),
