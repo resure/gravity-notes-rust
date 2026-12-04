@@ -440,19 +440,6 @@ fn paint_block_content(
                     paint_shaped(anchor, anchor_origin, window, cx);
                 }
             }
-            if block.block_type == BlockType::Code {
-                // `.code-toolbar { top: 6px; right: 6px; font-size: 12px }` — the language label.
-                if let Some(caption) = &block.caption {
-                    let caption_origin = translate(
-                        point(
-                            text_right(layout) - px(6.0) - caption.width(),
-                            block.top + px(6.0),
-                        ),
-                        origin,
-                    );
-                    paint_shaped(caption, caption_origin, window, cx);
-                }
-            }
         }
     }
 }

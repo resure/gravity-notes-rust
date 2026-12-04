@@ -3384,7 +3384,6 @@ fn remap_metadata_prefix(
     next
 }
 
-
 /// Which editing surface has keyboard focus, for the macOS Edit menu's routing.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FocusSurface {
@@ -3450,26 +3449,50 @@ impl GravityNotes {
     }
 
     pub fn on_menu_cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focused_surface(window, cx) == FocusSurface::SourceEditor {
-            if let Some(editor) = self.source_editor.clone() {
-                let _ = editor.update(cx, |editor, cx| editor.cut_command(window, cx));
+        match self.focused_surface(window, cx) {
+            FocusSurface::BlockEditor => {
+                if let Some(editor) = self.block_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.cut_command(window, cx));
+                }
             }
+            FocusSurface::SourceEditor => {
+                if let Some(editor) = self.source_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.cut_command(window, cx));
+                }
+            }
+            FocusSurface::Other => {}
         }
     }
 
     pub fn on_menu_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focused_surface(window, cx) == FocusSurface::SourceEditor {
-            if let Some(editor) = self.source_editor.clone() {
-                let _ = editor.update(cx, |editor, cx| editor.copy_command(cx));
+        match self.focused_surface(window, cx) {
+            FocusSurface::BlockEditor => {
+                if let Some(editor) = self.block_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.copy_command(cx));
+                }
             }
+            FocusSurface::SourceEditor => {
+                if let Some(editor) = self.source_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.copy_command(cx));
+                }
+            }
+            FocusSurface::Other => {}
         }
     }
 
     pub fn on_menu_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focused_surface(window, cx) == FocusSurface::SourceEditor {
-            if let Some(editor) = self.source_editor.clone() {
-                let _ = editor.update(cx, |editor, cx| editor.paste_command(window, cx));
+        match self.focused_surface(window, cx) {
+            FocusSurface::BlockEditor => {
+                if let Some(editor) = self.block_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.paste_command(window, cx));
+                }
             }
+            FocusSurface::SourceEditor => {
+                if let Some(editor) = self.source_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.paste_command(window, cx));
+                }
+            }
+            FocusSurface::Other => {}
         }
     }
 

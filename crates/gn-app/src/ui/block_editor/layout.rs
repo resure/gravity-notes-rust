@@ -580,7 +580,7 @@ pub struct BlockLayout {
     pub placeholder: Option<Rc<ShapedBlock>>,
     /// Bullet / number / disclosure glyph / callout icon.
     pub marker: Option<Rc<ShapedBlock>>,
-    /// Code language caption, image alt text.
+    /// Image alt text (the figcaption); a code fence's language is an overlay toolbar, not a caption.
     pub caption: Option<Rc<ShapedBlock>>,
     pub table: Option<Rc<TableLayout>>,
     /// The image block's data (source + alt), for the paint pass's attachment lookup.
@@ -1376,21 +1376,9 @@ pub fn layout_document(
                 );
                 content_height = shaped.height;
                 layout.text = Some(shaped);
-                if let Some(language) = block.language.as_deref().filter(|value| !value.is_empty())
-                {
-                    layout.caption = Some(shape_single_line(
-                        cache,
-                        window,
-                        options,
-                        language,
-                        px(12.0),
-                        px(17.0),
-                        FontWeight::NORMAL,
-                        false,
-                        options.text_3,
-                        ShapeTag::Caption,
-                    ));
-                }
+                // The fence's language and Copy live in a hover toolbar painted as an overlay
+                // (`overlay::build_code_toolbar`), not in a caption shaped with the block: the
+                // original only shows them over a hovered/focused fence.
             }
             _ => {
                 match block.block_type {
@@ -1546,11 +1534,16 @@ pub fn layout_document(
                     } else {
                         decorate::wiki_spans(&plain_text)
                     };
+                    // The caret must be strictly INSIDE the link to expand it: a caret merely
+                    // touching either edge leaves the chip collapsed, so a plain click on it (which
+                    // lands on the nearer edge, exactly like the original's atomic
+                    // `contenteditable=false` span) can show the link tip under an unchanged chip.
+                    // A selection that overlaps the link still expands it — that is text editing.
                     let expanded: Vec<bool> = spans
                         .iter()
                         .map(|span| {
                             let caret_inside = input.caret.is_some_and(|cursor| {
-                                cursor.offset >= span.range.start && cursor.offset <= span.range.end
+                                cursor.offset > span.range.start && cursor.offset < span.range.end
                             });
                             let selection_overlaps =
                                 input.selection.as_ref().is_some_and(|range| {

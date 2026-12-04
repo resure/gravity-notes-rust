@@ -1349,6 +1349,25 @@ impl EditorDocument {
         self.coalesce = None;
     }
 
+    /// Set a code block's fence language (`None` = a plain fence). The block's text is untouched —
+    /// only the fence's info string changes — so this is a structural undo step and the Markdown
+    /// writer emits it verbatim.
+    pub fn set_block_language(&mut self, index: usize, language: Option<String>) -> bool {
+        let Some(block) = self.blocks.get(index) else {
+            return false;
+        };
+        if block.block_type != BlockType::Code {
+            return false;
+        }
+        if block.language == language {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        self.blocks[index].language = language;
+        self.coalesce = None;
+        true
+    }
+
     /// Set a block's Notion colour token (`None`/`Default` clears it). Used by the block menu,
     /// which is pass 2 — kept here because the renderer already understands `color`.
     pub fn set_block_color(
@@ -2936,6 +2955,44 @@ mod tests {
 
     fn doc_from(blocks: Vec<Block>) -> EditorDocument {
         EditorDocument::new(blocks)
+    }
+
+    #[test]
+    fn a_code_languages_edit_is_one_structural_undo_step_and_reaches_the_fence() {
+        let mut code = new_block(BlockType::Code, "fn main() {}");
+        code.id = "code1".to_string();
+        let mut doc = doc_from(vec![code]);
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "```\nfn main() {}\n```"
+        );
+
+        // Picking a language writes only the fence's info string.
+        assert!(doc.set_block_language(0, Some("rust".to_string())));
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "```rust\nfn main() {}\n```"
+        );
+        assert_eq!(doc.text_of(0), "fn main() {}");
+        // Re-picking the same token is a no-op (no stray undo entry).
+        assert!(!doc.set_block_language(0, Some("rust".to_string())));
+        // Plain text clears the info string again.
+        assert!(doc.set_block_language(0, None));
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "```\nfn main() {}\n```"
+        );
+
+        // Undo walks the language edits back, one pick at a time.
+        assert!(doc.undo());
+        assert_eq!(doc.blocks()[0].language.as_deref(), Some("rust"));
+        assert!(doc.undo());
+        assert_eq!(doc.blocks()[0].language, None);
+        // Only code blocks carry a fence language.
+        let mut text = new_block(BlockType::Text, "hi");
+        text.id = "text1".to_string();
+        let mut doc = doc_from(vec![text]);
+        assert!(!doc.set_block_language(0, Some("rust".to_string())));
     }
 
     // ----- pass 3: links, tables, images ------------------------------------------------

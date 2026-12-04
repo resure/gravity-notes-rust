@@ -48,6 +48,25 @@
 //!   column, and a hover toolbar (plus the add strips) adds/removes rows and columns and toggles
 //!   the header flags (`table.rs` + `EditorDocument`'s table ops).
 //!
+//! PASS 4 (editor polish) closes the two remaining visible editor features from the original:
+//!
+//! * **code blocks** — the persistent language caption is gone; a fence now grows the original's
+//!   hover/focus toolbar (`.code-toolbar`) at its top-right corner: the language label (opens the
+//!   shared language picker — `languages.ts`' list/labels, filterable, tick on the current token,
+//!   undo + on_change when applied) and Copy (writes the fence's raw text through
+//!   `cx.write_to_clipboard` and shows the transient "Copied" toast, `.toast`). `code.rs` holds the
+//!   pure list/filter/copy-text logic.
+//! * **wiki-link tip** — when the caret sits inside/against a `[[link]]`, the floating `.wiki-tip`
+//!   row appears under it (Open / Change note / Edit text / Unlink, the original's labels and DOM
+//!   order). Open follows through the host (creating a missing note, i.e. the broken-link action);
+//!   Change note opens the nested note search (ranked rows with folder crumbs, arrow/Enter/Esc/click,
+//!   and the "Link to new note …" create row); Edit text edits the `[[Note|text]]` display text;
+//!   Unlink replaces the whole link with the words it showed. Every mutation is one
+//!   `EditorDocument` range replacement (undo + on_change), so the Markdown round-trip is unchanged
+//!   (`tip.rs` holds the pure literals/rows/placement). A plain click on a chip now lands the caret
+//!   against it (the original's atomic span) instead of following — following is ⌘-click / ⌘↵ or the
+//!   tip's Open, as in the original.
+//!
 //! ## Text input (IME)
 //!
 //! Printable input does **not** go through `on_key_down`: the platform input context owns every
@@ -70,13 +89,20 @@
 //! `toolbar[:start-end]`, `hover[:index]`, `drag[:root-target-edge]`) plus the pass-3 values
 //! `wikimenu[:query]`, `image[:alt]`, `table[:row-column]`, `linkeditor`, and `compose[:text]` (an
 //! IME composition in the caret's block: the marked range is what a CJK input method would leave
-//! before committing; it cannot be produced by synthetic keystrokes). Pair it with
+//! before committing; it cannot be produced by synthetic keystrokes). Pass 4 adds
+//! `codetoolbar` (hover the first code block), `langpicker[:query]` (open its language picker),
+//! `codecopy` (run Copy and keep the feedback toast up for the capture), `wikitip` (actions row for
+//! the first wiki link), `wikitip:edit`, `wikitip:change[:query]` (its two fields) and
+//! `wikitip:broken` (the first link whose target resolves to no note). Pair it with
 //! `GN_DEBUG="theme:light,openid:<note id>"` to open the note first.
 //!
-//! Deferred still: image drag-resize, rich-HTML multiline paste, wiki-link tips for re-pointing
-//! without the keyboard, composition *inside* table cells sharing the block-level undo coalescing
-//! exactly, and syntax highlighting.
+//! Deferred still: image drag-resize, rich-HTML multiline paste, and composition *inside* table
+//! cells sharing the block-level undo coalescing exactly. The code toolbar has no Tab route (the
+//! original's toolbar is pointer/focus chrome too; its `:focus-within` clause only keeps a
+//! clicked-in browser button visible), and the hover surfaces draw without the CSS opacity fade —
+//! the port's image/table hover controls have the same trade-off.
 
+pub mod code;
 pub mod decorate;
 pub mod document;
 pub mod host;
@@ -88,6 +114,7 @@ pub mod overlay;
 pub mod render;
 pub mod styles;
 pub mod table;
+pub mod tip;
 pub mod wiki;
 
 use std::cell::RefCell;
@@ -730,6 +757,64 @@ impl WikiMenuState {
     }
 }
 
+/// The open code-block language picker (`PickerMenu.tsx` via `Block.tsx`'s `onPickLanguage`). Anchored
+/// to the toolbar button that opened it; typed characters filter the list.
+#[derive(Clone, Debug)]
+struct LanguagePickerState {
+    /// The code block whose fence the pick applies to.
+    block_id: String,
+    /// The language button that opened the menu, in document coordinates.
+    anchor: MenuAnchor,
+    query: String,
+    active: usize,
+}
+
+/// The `[[wiki link]]` the caret is in, and where to float its actions (`WikiLinkTip.tsx` state).
+#[derive(Clone, Debug, PartialEq)]
+struct LinkTipState {
+    block_id: String,
+    /// The whole `[[…]]` byte range in the block's plain text.
+    start: usize,
+    end: usize,
+    /// The text between the brackets (alias and all) — what a re-validation compares.
+    inner: String,
+    /// The note reference (`|alias` / `#anchor` dropped), for Open and the broken check.
+    target: String,
+    /// The link's first line in document coordinates: left edge, top and bottom.
+    x: f32,
+    top: f32,
+    bottom: f32,
+    broken: bool,
+}
+
+/// The tip popup's own field, while one is open: Edit text, or Change note's search.
+enum TipEditState {
+    /// `[[Note|text]]`'s display text is being edited.
+    Text {
+        input: Entity<crate::widgets::text_input::TextInput>,
+    },
+    /// The note search above a ranked list; `index` is the highlighted row.
+    Note {
+        input: Entity<crate::widgets::text_input::TextInput>,
+        index: usize,
+    },
+}
+
+/// A transient toast at the editor's foot (`onCopyCode`'s "Copied" feedback).
+#[derive(Clone, Debug)]
+struct ToastState {
+    message: String,
+    /// Sequence number: a stale hide timer must never clear a newer toast.
+    generation: u64,
+}
+
+/// Which field the tip opens: the display text, or the note search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TipEditKind {
+    Text,
+    Note,
+}
+
 /// The image whose alt text is being edited: a floating field under the picture.
 struct AltEditState {
     block_id: String,
@@ -821,6 +906,19 @@ pub struct BlockEditor {
     hover_image: Option<String>,
     /// The table block under the pointer (reveals its hover toolbar and add strips).
     hover_table: Option<String>,
+    /// The code block under the pointer (reveals its language / Copy toolbar).
+    hover_code: Option<String>,
+    /// The code block's language picker, when open.
+    language_picker: Option<LanguagePickerState>,
+    /// The `[[wiki link]]` tip: the link the caret is in, and where its actions float.
+    link_tip: Option<LinkTipState>,
+    /// The tip's edit field (display text / note search), while one is open.
+    tip_edit: Option<TipEditState>,
+    /// The tip popup's rectangle in the editor root's own coordinates (outside-click close).
+    tip_rect_local: Option<(f32, f32, f32, f32)>,
+    /// A transient toast (Copy's "Copied"); `generation` invalidates stale hide timers.
+    toast: Option<ToastState>,
+    toast_generation: u64,
     /// The `[[` note picker, when open.
     wiki_menu: Option<WikiMenuState>,
     /// The image alt-text field, when open.
@@ -900,6 +998,13 @@ impl BlockEditor {
             image_sizes: HashMap::new(),
             hover_image: None,
             hover_table: None,
+            hover_code: None,
+            language_picker: None,
+            link_tip: None,
+            tip_edit: None,
+            tip_rect_local: None,
+            toast: None,
+            toast_generation: 0,
             wiki_menu: None,
             alt_edit: None,
             link_editor: None,
@@ -926,6 +1031,12 @@ impl BlockEditor {
         self.table_edit = None;
         self.hover_image = None;
         self.hover_table = None;
+        self.hover_code = None;
+        self.language_picker = None;
+        self.link_tip = None;
+        self.tip_edit = None;
+        self.tip_rect_local = None;
+        self.toast = None;
         cx.notify();
     }
 
@@ -1001,6 +1112,23 @@ impl BlockEditor {
         }
         if self.wiki_menu.is_some() {
             self.sync_wiki_after_edit();
+        }
+        // A floating surface anchored to a block that an edit removed (undo, a merge, a delete) must
+        // not linger invisibly: its anchor is gone, and the state would keep swallowing keys.
+        if self
+            .language_picker
+            .as_ref()
+            .is_some_and(|picker| self.document.block_index(&picker.block_id).is_none())
+        {
+            self.language_picker = None;
+        }
+        if self
+            .link_tip
+            .as_ref()
+            .is_some_and(|tip| self.document.block_index(&tip.block_id).is_none())
+        {
+            self.link_tip = None;
+            self.tip_edit = None;
         }
         if let Some(on_change) = &self.on_change {
             let blocks = self.document.blocks().to_vec();
@@ -1463,7 +1591,8 @@ impl BlockEditor {
         let Some(local) = self.local_point(position) else {
             let changed = self.hover_handle.take().is_some()
                 | self.hover_image.take().is_some()
-                | self.hover_table.take().is_some();
+                | self.hover_table.take().is_some()
+                | self.hover_code.take().is_some();
             if changed {
                 cx.notify();
             }
@@ -1501,6 +1630,25 @@ impl BlockEditor {
             .map(|block| block.id.clone());
         if hovered_table != self.hover_table {
             self.hover_table = hovered_table;
+            cx.notify();
+        }
+        // The code toolbar shows over the whole fence box (`.code-wrap:hover`), not just its corner:
+        // the pointer must be able to travel from the code onto the buttons without leaving.
+        let hovered_code = layout
+            .blocks
+            .iter()
+            .find(|block| {
+                block.block_type == BlockType::Code
+                    && local.y >= block.top
+                    && local.y <= block.top + block.height
+                    && local.x >= block.left(&layout)
+                    && local.x <= layout.text_right()
+            })
+            .map(|block| block.index)
+            .and_then(|index| self.document.block(index))
+            .map(|block| block.id.clone());
+        if hovered_code != self.hover_code {
+            self.hover_code = hovered_code;
             cx.notify();
         }
         let Some(block) = layout.block_at_point(local) else {
@@ -1692,6 +1840,10 @@ impl BlockEditor {
         self.slash = None;
         self.block_menu = None;
         self.wiki_menu = None;
+        self.language_picker = None;
+        self.link_tip = None;
+        self.tip_edit = None;
+        self.tip_rect_local = None;
         self.toolbar_anchor = None;
         self.menu_rect_local = None;
     }
@@ -2003,7 +2155,7 @@ impl BlockEditor {
     /// `linkeditor` (wrap a word of the first text block in a link and open the ⌘K card).
     /// The normal UI paths remain the only way a user reaches these.
     #[cfg(debug_assertions)]
-    fn apply_debug_request(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_debug_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use std::sync::OnceLock;
         static REQUEST: OnceLock<Option<String>> = OnceLock::new();
         if self.debug_applied {
@@ -2020,7 +2172,7 @@ impl BlockEditor {
             // Menu anchors and selection bounds need the first measured layout; ask for one more
             // animation frame so the hook still applies in a headless/screenshot run (a static
             // document otherwise has no reason to render again after its first layout).
-            _window.request_animation_frame();
+            window.request_animation_frame();
             return;
         };
         if self.document.block_count() == 0 {
@@ -2128,7 +2280,7 @@ impl BlockEditor {
                 // Following opens another note, which updates the app entity currently rendering
                 // this editor: defer it to the end of the effect cycle.
                 let weak = cx.entity().downgrade();
-                _window.defer(cx, move |_window, cx| {
+                window.defer(cx, move |_window, cx| {
                     let _ = weak.update(cx, |editor, cx| {
                         editor.follow_wiki_link_at_caret(cx);
                     });
@@ -2146,7 +2298,7 @@ impl BlockEditor {
                     .block(self.caret().block)
                     .map(|block| block.id.clone());
                 let weak = cx.entity().downgrade();
-                _window.defer(cx, move |_window, cx| {
+                window.defer(cx, move |_window, cx| {
                     let _ = weak.update(cx, |editor, cx| {
                         editor.insert_images_after(anchor.as_deref(), None, vec![reference], cx);
                     });
@@ -2169,7 +2321,7 @@ impl BlockEditor {
                     return;
                 };
                 if argument.eq_ignore_ascii_case("alt") {
-                    self.begin_alt_edit(index, _window, cx);
+                    self.begin_alt_edit(index, window, cx);
                 } else {
                     self.hover_image = Some(id);
                 }
@@ -2239,7 +2391,7 @@ impl BlockEditor {
                     focus: Cursor::new(index, end.min(len)),
                 });
                 self.document.apply_link("https://example.com");
-                self.open_link_editor(_window, cx);
+                self.open_link_editor(window, cx);
             }
             // The harness cannot inject synthetic keystrokes into an unattended macOS session, so
             // these replay the *real* platform text-input calls (`insertText`/`setMarkedText`, i.e.
@@ -2249,7 +2401,7 @@ impl BlockEditor {
             "type" => {
                 let weak = cx.entity().downgrade();
                 let text = argument.clone();
-                _window.defer(cx, move |window, cx| {
+                window.defer(cx, move |window, cx| {
                     let _ = weak.update(cx, |editor, cx| {
                         let index = editor
                             .document
@@ -2291,7 +2443,7 @@ impl BlockEditor {
                 let len = self.document.text_of_cached(index).len();
                 self.document.set_cursor(Cursor::new(index, len), false);
                 let weak = cx.entity().downgrade();
-                _window.defer(cx, move |window, cx| {
+                window.defer(cx, move |window, cx| {
                     let _ = weak.update(cx, |editor, cx| {
                         editor.replace_and_mark_text_in_range(None, &text, None, window, cx);
                     });
@@ -2319,11 +2471,88 @@ impl BlockEditor {
                 self.begin_table_edit(index, pos, len, cx);
                 self.hover_table = self.document.block(index).map(|block| block.id.clone());
                 let weak = cx.entity().downgrade();
-                _window.defer(cx, move |window, cx| {
+                window.defer(cx, move |window, cx| {
                     let _ = weak.update(cx, |editor, cx| {
                         editor.replace_and_mark_text_in_range(None, &text, None, window, cx);
                     });
                 });
+            }
+            // Pass 4 (editor polish): the code block's hover toolbar and picker, its Copy feedback,
+            // and the wiki-link tip / its nested note search.
+            "codetoolbar" => {
+                let Some(index) = first_code_block(&self.document) else {
+                    return;
+                };
+                self.hover_code = self.document.block(index).map(|block| block.id.clone());
+            }
+            "langpicker" => {
+                let Some(index) = first_code_block(&self.document) else {
+                    return;
+                };
+                let Some(block) = layout.block(index) else {
+                    return;
+                };
+                // The picker's left clamp is all the anchor's x decides; anchor it on the toolbar's
+                // right end, where the language button sits.
+                let anchor = MenuAnchor {
+                    x: f32::from(layout.text_right()) - 100.0,
+                    top: f32::from(block.top + px(6.0)),
+                    bottom: f32::from(block.top + px(30.0)),
+                };
+                self.open_language_picker(index, anchor, argument.clone(), cx);
+            }
+            "codecopy" => {
+                let Some(index) = first_code_block(&self.document) else {
+                    return;
+                };
+                self.copy_code_block(index, true, cx);
+            }
+            "wikitip" => {
+                let mut requested = argument.as_str();
+                let mut note_query = String::new();
+                if let Some((verb, rest)) = argument.split_once(':') {
+                    requested = verb;
+                    note_query = rest.to_string();
+                }
+                let broken_only = requested.eq_ignore_ascii_case("broken");
+                let found =
+                    self.document
+                        .blocks()
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, _block)| {
+                            let text = self.document.text_of_cached(index);
+                            decorate::wiki_spans(&text).into_iter().find_map(|span| {
+                                let broken = wiki::is_broken(
+                                    &span.target,
+                                    &self.host.notes,
+                                    &self.host.note_id,
+                                );
+                                (!broken_only || broken).then_some((index, span))
+                            })
+                        });
+                let Some((index, span)) = found else {
+                    return;
+                };
+                self.document
+                    .set_cursor(Cursor::new(index, span.range.start), false);
+                self.focus_handle.focus(window);
+                self.sync_link_tip(true);
+                if requested.eq_ignore_ascii_case("edit") {
+                    self.begin_tip_edit(TipEditKind::Text, window, cx);
+                } else if requested.eq_ignore_ascii_case("change") {
+                    self.begin_tip_edit(TipEditKind::Note, window, cx);
+                    if !note_query.is_empty() {
+                        if let Some(TipEditState::Note { input, index }) = &mut self.tip_edit {
+                            let input = input.clone();
+                            let index = index;
+                            let _ = input.update(cx, |field, cx| {
+                                field.set_text(note_query.clone(), cx);
+                            });
+                            *index = 0;
+                        }
+                    }
+                }
             }
             "drag" => {
                 let root = clamp_index(argument.parse::<usize>().unwrap_or(2));
@@ -2476,6 +2705,29 @@ impl BlockEditor {
         // The ⌘K card's field owns the keyboard while it is open (Enter/Escape go through its own
         // callbacks); nothing here should also see the keystroke.
         if self.link_editor.is_some() {
+            return;
+        }
+
+        // The wiki tip's own field owns the keyboard: arrows walk the note-search rows here, and no
+        // editor chord may edit the note under the popup. Enter/Escape arrive as the field's own
+        // `TextInput` actions before this listener runs.
+        if self.tip_edit.is_some() {
+            if !cmd {
+                self.on_tip_note_key(&lower, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+
+        // The code block's language picker is modal for the editor's own keys: arrows/Enter walk and
+        // apply rows, Escape dismisses, Backspace edits the filter. Printable characters reach the
+        // filter through the platform insert funnel below.
+        if self.language_picker.is_some() {
+            if self.on_language_picker_key(&key, cx) {
+                cx.stop_propagation();
+                return;
+            }
+            cx.stop_propagation();
             return;
         }
 
@@ -2789,9 +3041,7 @@ impl BlockEditor {
                 true
             }
             "x" if !shift => {
-                self.copy_selection_markdown(cx);
-                self.document.delete_selection();
-                self.after_edit(cx);
+                self.cut_selection_markdown(cx);
                 true
             }
             "v" => {
@@ -2803,89 +3053,28 @@ impl BlockEditor {
     }
 
     fn copy_selection_markdown(&mut self, cx: &mut Context<Self>) {
-        let text = self.selection_markdown();
+        let text = selection_markdown(&mut self.document);
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     fn copy_selection_plain(&mut self, cx: &mut Context<Self>) {
-        let text = self.selection_plain_text();
+        let text = selection_plain_text(&self.document);
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
-    /// The selection as Markdown: inline marks become their Markdown spelling (`**bold**`), block
-    /// syntax is preserved for whole blocks — the original copies Markdown, not rendered text.
-    fn selection_markdown(&mut self) -> String {
-        let (start, end) = self.document.selection().normalized();
-        if start == end {
-            return String::new();
-        }
-        if start.block == end.block {
-            let html = self.selection_html(start.block, start.offset..end.offset);
-            return gn_core::markdown::inline_html_to_markdown(&html);
-        }
-        let mut lines: Vec<String> = Vec::new();
-        for index in start.block..=end.block {
-            let text_len = self.document.text_of(index).len();
-            let from = if index == start.block {
-                start.offset.min(text_len)
-            } else {
-                0
-            };
-            let to = if index == end.block {
-                end.offset.min(text_len)
-            } else {
-                text_len
-            };
-            if index > start.block && index < end.block {
-                // A fully selected middle block keeps its block-level Markdown spelling.
-                let block = self.document.block(index).cloned();
-                if let Some(block) = block {
-                    let slice = vec![block];
-                    let markdown = gn_core::markdown::blocks_to_markdown(&slice);
-                    lines.push(markdown.trim_end().to_string());
-                    continue;
-                }
-            }
-            let html = self.selection_html(index, from..to);
-            lines.push(gn_core::markdown::inline_html_to_markdown(&html));
-        }
-        lines.join("\n")
-    }
-
-    fn selection_plain_text(&mut self) -> String {
-        let (start, end) = self.document.selection().normalized();
-        if start == end {
-            return String::new();
-        }
-        self.document.text_between(start, end)
-    }
-
-    /// Serialise part of a block's inline html (for copy).
-    fn selection_html(&mut self, index: usize, range: std::ops::Range<usize>) -> String {
-        let doc = self.document.inline_doc(index);
-        let mut out = String::new();
-        let mut offset = 0usize;
-        for run in &doc.runs {
-            let start = offset;
-            let end = offset + run.text.len();
-            offset = end;
-            let from = range.start.max(start).min(end);
-            let to = range.end.max(start).min(end);
-            if from >= to {
-                continue;
-            }
-            let mut piece = crate::ui::inline::InlineDoc { runs: Vec::new() };
-            piece.runs.push(crate::ui::inline::Run {
-                text: run.text[from - start..to - start].to_string(),
-                marks: run.marks.clone(),
-            });
-            out.push_str(&piece.to_html());
-        }
-        out
+    /// ⌘X / the Edit menu's Cut: copy the selection as Markdown, then remove it. One implementation
+    /// for both, so what lands on the clipboard and what leaves the note can never disagree.
+    fn cut_selection_markdown(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(markdown) = cut_selection(&mut self.document) else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+        self.after_edit(cx);
+        true
     }
 
     fn paste_from_clipboard(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -3062,15 +3251,29 @@ impl BlockEditor {
                 cursor = fallback;
             }
         }
-        // A click on a `[[wiki link]]` chip follows it (the link renders raw while the caret is
-        // inside, so this is also how ⌘-click behaves); shift-click still extends a selection.
+        // A click on a `[[wiki link]]` chip: ⌘/Ctrl-click follows it, a plain click lands the caret
+        // against the chip (an atomic span in the original) and lets the link tip open under it.
         if event.click_count == 1 && !event.modifiers.shift {
-            let link = layout.wiki_link_at(cursor.block, cursor.offset).cloned();
-            if let Some(link) = link {
-                let target = link.target;
-                if let Some(callback) = self.host.on_open_wiki.clone() {
-                    self.document.set_cursor(cursor, false);
-                    callback(&target, cx);
+            if let Some(link) = layout.wiki_link_at(cursor.block, cursor.offset).cloned() {
+                if event.modifiers.platform || event.modifiers.control {
+                    if let Some(callback) = self.host.on_open_wiki.clone() {
+                        self.document.set_cursor(cursor, false);
+                        callback(&link.target, cx);
+                        cx.notify();
+                        return;
+                    }
+                } else if cursor.offset > link.range.start && cursor.offset < link.range.end {
+                    // The chip is atomic: the caret lands on its nearer edge, and the tip shows
+                    // because the caret is touching the link (wikiLinkTouching's rule).
+                    let middle = (link.range.start + link.range.end) / 2;
+                    let edge = if cursor.offset <= middle {
+                        link.range.start
+                    } else {
+                        link.range.end
+                    };
+                    self.document
+                        .set_cursor(Cursor::new(cursor.block, edge), false);
+                    self.is_selecting = false;
                     cx.notify();
                     return;
                 }
@@ -3264,6 +3467,19 @@ impl BlockEditor {
                 cx.notify();
             }
         }
+        // The language picker is anchored to a code block's button and closes on anything that means
+        // the reader has moved on (`useAnchoredOverlay`).
+        if self.language_picker.is_some() && outside(self.menu_rect_local) {
+            self.language_picker = None;
+            self.focus_handle.focus(window);
+            cx.notify();
+        }
+        // The wiki tip is a light touch: a press anywhere else dismisses it (the original hides it
+        // when the caret leaves the link; a click does that without waiting for the next frame).
+        if self.link_tip.is_some() && outside(self.tip_rect_local) {
+            self.close_link_tip();
+            cx.notify();
+        }
         if self.alt_edit.is_some() && outside(self.alt_rect_local) {
             self.commit_alt_edit(window, cx);
         }
@@ -3351,6 +3567,106 @@ impl BlockEditor {
         self.document.move_selection_blocks(1);
         self.after_edit(cx);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Clipboard text helpers (pure: the copy/cut/plain-text half of ⌘C/⌘X)
+// ---------------------------------------------------------------------------------------------
+
+/// The selection as Markdown: inline marks become their Markdown spelling (`**bold**`), block syntax
+/// is preserved for whole blocks — the original copies Markdown, not rendered text.
+fn selection_markdown(document: &mut EditorDocument) -> String {
+    let (start, end) = document.selection().normalized();
+    if start == end {
+        return String::new();
+    }
+    if start.block == end.block {
+        let html = selection_html(document, start.block, start.offset..end.offset);
+        return gn_core::markdown::inline_html_to_markdown(&html);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for index in start.block..=end.block {
+        let text_len = document.text_of(index).len();
+        let from = if index == start.block {
+            start.offset.min(text_len)
+        } else {
+            0
+        };
+        let to = if index == end.block {
+            end.offset.min(text_len)
+        } else {
+            text_len
+        };
+        if index > start.block && index < end.block {
+            // A fully selected middle block keeps its block-level Markdown spelling.
+            if let Some(block) = document.block(index).cloned() {
+                let slice = vec![block];
+                let markdown = gn_core::markdown::blocks_to_markdown(&slice);
+                lines.push(markdown.trim_end().to_string());
+                continue;
+            }
+        }
+        let html = selection_html(document, index, from..to);
+        lines.push(gn_core::markdown::inline_html_to_markdown(&html));
+    }
+    lines.join("\n")
+}
+
+/// The selection as plain text (⇧⌘C).
+fn selection_plain_text(document: &EditorDocument) -> String {
+    let (start, end) = document.selection().normalized();
+    if start == end {
+        return String::new();
+    }
+    document.text_between(start, end)
+}
+
+/// Serialise part of a block's inline html (for copy).
+fn selection_html(
+    document: &mut EditorDocument,
+    index: usize,
+    range: std::ops::Range<usize>,
+) -> String {
+    let doc = document.inline_doc(index);
+    let mut out = String::new();
+    let mut offset = 0usize;
+    for run in &doc.runs {
+        let start = offset;
+        let end = offset + run.text.len();
+        offset = end;
+        let from = range.start.max(start).min(end);
+        let to = range.end.max(start).min(end);
+        if from >= to {
+            continue;
+        }
+        let mut piece = crate::ui::inline::InlineDoc { runs: Vec::new() };
+        piece.runs.push(crate::ui::inline::Run {
+            text: run.text[from - start..to - start].to_string(),
+            marks: run.marks.clone(),
+        });
+        out.push_str(&piece.to_html());
+    }
+    out
+}
+
+/// What ⌘X / Cut removes: the selection's Markdown, then the selection itself. `None` for an empty
+/// selection (nothing is put on the clipboard and nothing is removed).
+fn cut_selection(document: &mut EditorDocument) -> Option<String> {
+    let markdown = selection_markdown(document);
+    if markdown.is_empty() {
+        return None;
+    }
+    document.delete_selection();
+    Some(markdown)
+}
+
+/// The first code block in the document — the debug harness's anchor for the toolbar/picker states.
+#[cfg(debug_assertions)]
+fn first_code_block(document: &EditorDocument) -> Option<usize> {
+    document
+        .blocks()
+        .iter()
+        .position(|block| block.block_type == BlockType::Code)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3917,6 +4233,530 @@ impl BlockEditor {
     fn follow_wiki_link_at_caret(&mut self, cx: &mut Context<Self>) -> bool {
         let caret = self.caret();
         self.follow_wiki_link_at(caret.block, caret.offset, cx)
+    }
+
+    // =========================================================================================
+    // Code blocks: hover toolbar, language picker, Copy
+    // =========================================================================================
+
+    /// The code block under the pointer, whose toolbar is showing.
+    fn hovered_code_index(&self) -> Option<usize> {
+        self.hover_code
+            .as_ref()
+            .and_then(|id| self.document.block_index(id))
+    }
+
+    /// Copy a code block's raw text (`onCopyCode` → `inlineHtmlToCodeText(block.html)`) and give the
+    /// original's feedback: a transient "Copied" toast. `persistent` is the debug harness's capture
+    /// variant — a real copy lets the toast fade after 2.2s.
+    fn copy_code_block(&mut self, index: usize, persistent: bool, cx: &mut Context<Self>) {
+        let Some(block) = self.document.block(index) else {
+            return;
+        };
+        if block.block_type != BlockType::Code {
+            return;
+        }
+        let text = code::copy_text(block);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_toast(code::COPIED_MESSAGE, persistent, cx);
+    }
+
+    /// Show the transient toast (`onCopyCode`'s feedback). `persistent` leaves it up for the debug
+    /// harness's captures; a real one hides itself after 2.2s (the original's toast timer).
+    fn show_toast(&mut self, message: impl Into<String>, persistent: bool, cx: &mut Context<Self>) {
+        if !persistent {
+            self.toast_generation = self.toast_generation.wrapping_add(1);
+        }
+        let generation = self.toast_generation;
+        self.toast = Some(ToastState {
+            message: message.into(),
+            generation,
+        });
+        if !persistent {
+            let this = cx.entity().downgrade();
+            cx.spawn(
+                async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                    let timer = cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_millis(2200));
+                    timer.await;
+                    let _ = this.update(cx, |editor, cx| {
+                        if editor
+                            .toast
+                            .as_ref()
+                            .is_some_and(|toast| toast.generation == generation)
+                        {
+                            editor.toast = None;
+                            cx.notify();
+                        }
+                    });
+                },
+            )
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// The language picker's filtered rows (`PickerMenu`'s filterable list).
+    fn language_picker_items(&self) -> Vec<&'static code::LanguageOption> {
+        match &self.language_picker {
+            Some(picker) => code::filter_languages(&picker.query),
+            None => Vec::new(),
+        }
+    }
+
+    /// Open the language picker for a code block, anchored to the button that asked
+    /// (`onPickLanguage`).
+    fn open_language_picker(
+        &mut self,
+        index: usize,
+        anchor: MenuAnchor,
+        query: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(block) = self.document.block(index) else {
+            return;
+        };
+        if block.block_type != BlockType::Code {
+            return;
+        }
+        self.language_picker = Some(LanguagePickerState {
+            block_id: block.id.clone(),
+            anchor,
+            query,
+            active: 0,
+        });
+        self.hover_code = Some(block.id.clone());
+        self.slash = None;
+        self.block_menu = None;
+        self.wiki_menu = None;
+        cx.notify();
+    }
+
+    fn close_language_picker(&mut self, cx: &mut Context<Self>) {
+        if self.language_picker.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Apply a picked language to the picker's block: `None` for Plain text (empty info string).
+    fn apply_language(&mut self, value: Option<String>, cx: &mut Context<Self>) {
+        let Some(picker) = self.language_picker.take() else {
+            return;
+        };
+        let Some(index) = self.document.block_index(&picker.block_id) else {
+            cx.notify();
+            return;
+        };
+        self.hover_code = Some(picker.block_id);
+        if self.document.set_block_language(index, value) {
+            self.after_edit(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Keys the open language picker consumes: arrows walk the filtered rows, Enter/Tab apply,
+    /// Escape dismisses, Backspace edits the filter. Ordinary text is redirected into the filter
+    /// from the platform insert funnel ([`Self::insert_into_language_filter`]).
+    fn on_language_picker_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let count = self.language_picker_items().len();
+        match key {
+            "up" | "down" => {
+                if let Some(picker) = &mut self.language_picker {
+                    if count > 0 {
+                        picker.active = if key == "up" {
+                            (picker.active + count - 1) % count
+                        } else {
+                            (picker.active + 1) % count
+                        };
+                    }
+                }
+                cx.notify();
+                true
+            }
+            "enter" | "tab" => {
+                let items = self.language_picker_items();
+                let index = self
+                    .language_picker
+                    .as_ref()
+                    .map(|picker| picker.active)
+                    .unwrap_or(0);
+                if let Some(option) = items.get(index.min(items.len().saturating_sub(1))) {
+                    let value = code::language_value(option);
+                    self.apply_language(value, cx);
+                } else {
+                    self.close_language_picker(cx);
+                }
+                true
+            }
+            "escape" => {
+                self.close_language_picker(cx);
+                true
+            }
+            "backspace" => {
+                if let Some(picker) = &mut self.language_picker {
+                    picker.query.pop();
+                    picker.active = 0;
+                }
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A printable character typed while the picker is up filters its list (the original's filter
+    /// field has focus, so typing goes there rather than into the code).
+    fn insert_into_language_filter(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(picker) = &mut self.language_picker else {
+            return false;
+        };
+        picker.query.push_str(text);
+        picker.active = 0;
+        cx.notify();
+        true
+    }
+
+    // =========================================================================================
+    // Wiki-link tip (WikiLinkTip.tsx + the tip logic in Editor.tsx)
+    // =========================================================================================
+
+    /// The block text and spans the caret's link is in, if the caret sits inside/against one.
+    fn link_tip_candidate(&mut self) -> Option<(usize, String, decorate::WikiLinkSpan)> {
+        // One floating surface at a time: while a menu, the ⌘K card or a block selection owns the
+        // interaction there is no caret in the note to hang a tip from.
+        if self.block_selection.is_some()
+            || self.table_edit.is_some()
+            || self.slash.is_some()
+            || self.wiki_menu.is_some()
+            || self.block_menu.is_some()
+            || self.link_editor.is_some()
+            || self.alt_edit.is_some()
+            || self.drag.is_some()
+        {
+            return None;
+        }
+        let selection = self.document.selection();
+        let (start, end) = selection.normalized();
+        // The original requires a collapsed caret: a selection inside a link is text editing, not a
+        // link action.
+        if start != end {
+            return None;
+        }
+        let index = start.block;
+        let block = self.document.block(index)?;
+        if !block.is_editable() || block.block_type == BlockType::Code {
+            return None;
+        }
+        let text = self.document.text_of(index);
+        let span = decorate::wiki_spans(&text)
+            .into_iter()
+            .find(|span| start.offset >= span.range.start && start.offset <= span.range.end)?;
+        Some((index, text, span))
+    }
+
+    /// The tip's state from the live caret: the link's range and its first line's rectangle in
+    /// document coordinates (the original measures the chip's `getBoundingClientRect`).
+    fn compute_link_tip(&mut self) -> Option<LinkTipState> {
+        let (index, _text, span) = self.link_tip_candidate()?;
+        let block = self.document.block(index)?;
+        let layout = self.layout.as_ref()?;
+        let block_layout = layout.block(index)?;
+        let shaped = block_layout.text.as_ref()?;
+        let origin = block_layout.text_origin(layout);
+        let point = shaped.caret_point(span.range.start);
+        let x = origin.x + point.x;
+        let top = origin.y + point.y;
+        let bottom = top + shaped.line_height;
+        let broken = wiki::is_broken(&span.target, &self.host.notes, &self.host.note_id);
+        Some(LinkTipState {
+            block_id: block.id.clone(),
+            start: span.range.start,
+            end: span.range.end,
+            inner: span.inner,
+            target: span.target,
+            x: f32::from(x),
+            top: f32::from(top),
+            bottom: f32::from(bottom),
+            broken,
+        })
+    }
+
+    /// Keep the tip in step with the caret (`selectionchange`'s job in the original): shown when the
+    /// caret sits inside/against a `[[link]]` and no field is open, hidden otherwise. Returns whether
+    /// the state changed, so the caller can ask for one more frame (the anchor is measured from the
+    /// previous frame's layout, and a fresh layout may place it slightly differently).
+    fn sync_link_tip(&mut self, focused: bool) -> bool {
+        // The popup's own field owns the keyboard: the tip must not move or close under it.
+        if self.tip_edit.is_some() {
+            return false;
+        }
+        // The original's tip follows the selection inside a focused contenteditable; a blurred
+        // editor has no live caret to hang it from.
+        let next = focused.then(|| self.compute_link_tip()).flatten();
+        if next == self.link_tip {
+            return false;
+        }
+        self.link_tip = next;
+        true
+    }
+
+    fn close_link_tip(&mut self) -> bool {
+        let had = self.link_tip.is_some() || self.tip_edit.is_some();
+        self.link_tip = None;
+        self.tip_edit = None;
+        self.tip_rect_local = None;
+        had
+    }
+
+    /// Escape from the actions row: close the tip, keep the caret where it is (the task's Esc
+    /// contract; a second Escape steps the editor's own dismissal ladder).
+    fn escape_link_tip(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.tip_edit.is_some() {
+            // The field's own Escape action runs first; this is the fallback for the row below it.
+            self.tip_edit = None;
+            cx.notify();
+            return true;
+        }
+        if self.link_tip.is_some() {
+            self.close_link_tip();
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// "Open": follow the link through the host (which creates the note when it does not exist —
+    /// the broken-link case is the same action, as in the original).
+    fn open_link_tip(&mut self, cx: &mut Context<Self>) {
+        let Some(tip) = self.link_tip.take() else {
+            return;
+        };
+        self.tip_edit = None;
+        if let Some(callback) = self.host.on_open_wiki.clone() {
+            callback(&tip.target, cx);
+        }
+        cx.notify();
+    }
+
+    /// Open the tip's own field: the display-text editor or the note search, seeded like the
+    /// original and given the keyboard.
+    fn begin_tip_edit(&mut self, kind: TipEditKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tip) = self.link_tip.clone() else {
+            return;
+        };
+        let style = self.text_input_style(13.0, 18.0);
+        let placeholder = match kind {
+            TipEditKind::Text => tip::note_name(&tip.inner),
+            TipEditKind::Note => String::new(),
+        };
+        let seed = match kind {
+            TipEditKind::Text => tip::edit_text_seed(&tip.inner),
+            TipEditKind::Note => tip::note_name(&tip.inner),
+        };
+        let is_note = kind == TipEditKind::Note;
+        let editor = cx.entity();
+        let submit_editor = editor.clone();
+        let escape_editor = editor.clone();
+        let blur_editor = editor.clone();
+        let change_editor = editor.clone();
+        let input = cx.new(|cx| {
+            let mut field = TextInput::new(style, cx).placeholder(placeholder);
+            if is_note {
+                field = field.on_change(move |text, cx| {
+                    let _ =
+                        change_editor.update(cx, |editor, cx| editor.on_tip_note_query(text, cx));
+                });
+            }
+            field
+                .on_submit(move |window, cx| {
+                    let _ = submit_editor.update(cx, |editor, cx| match kind {
+                        TipEditKind::Text => editor.commit_tip_text(window, cx),
+                        TipEditKind::Note => editor.commit_tip_note(window, cx),
+                    });
+                    cx.stop_propagation();
+                })
+                .on_escape(move |window, cx| {
+                    let _ =
+                        escape_editor.update(cx, |editor, cx| editor.cancel_tip_edit(window, cx));
+                    cx.stop_propagation();
+                })
+                .on_blur(move |_window, cx| {
+                    let _ = blur_editor.update(cx, |editor, cx| editor.on_tip_field_blur(cx));
+                })
+        });
+        let _ = input.update(cx, |field, cx| {
+            field.set_text(seed, cx);
+            if is_note {
+                // Change note opens with the name selected so typing replaces it at once.
+                field.select_all(cx);
+            }
+            field.focus(window, cx);
+        });
+        self.tip_edit = Some(match kind {
+            TipEditKind::Text => TipEditState::Text { input },
+            TipEditKind::Note => TipEditState::Note { input, index: 0 },
+        });
+        cx.notify();
+    }
+
+    /// The note-search rows for the field's live query (the same ranking as the `[[` picker).
+    fn tip_note_rows(&self, cx: &App) -> Vec<WikiSuggestItem> {
+        let Some(TipEditState::Note { input, .. }) = &self.tip_edit else {
+            return Vec::new();
+        };
+        let query = input.read(cx).content().to_string();
+        tip::note_search_rows(&query, &self.host.notes, &self.host.note_id)
+    }
+
+    /// A keystroke while the note search has focus: arrows walk the highlighted row.
+    fn on_tip_note_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let count = self.tip_note_rows(cx).len();
+        match key {
+            "up" | "down" => {
+                if let Some(TipEditState::Note { index, .. }) = &mut self.tip_edit {
+                    if count > 0 {
+                        *index = if key == "up" {
+                            (*index + count - 1) % count
+                        } else {
+                            (*index + 1) % count
+                        };
+                    }
+                }
+                cx.notify();
+                true
+            }
+            "enter" => {
+                // Normally the TextInput's Submit action commits first; this is the fallback.
+                let rows = self.tip_note_rows(cx);
+                let active = match &self.tip_edit {
+                    Some(TipEditState::Note { index, .. }) => *index,
+                    _ => 0,
+                };
+                if let Some(item) = rows.get(active.min(rows.len().saturating_sub(1))).cloned() {
+                    self.pick_tip_note(item, cx);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Key-down listener for the tip popup itself (bubbles from the field).
+    fn on_tip_field_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.to_ascii_lowercase();
+        if self.tip_edit.is_some() && self.on_tip_note_key(&key, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The note-search field changed: re-rank and highlight the first row (the original resets its
+    /// index on every keystroke).
+    fn on_tip_note_query(&mut self, _text: &str, cx: &mut Context<Self>) {
+        if let Some(TipEditState::Note { index, .. }) = &mut self.tip_edit {
+            *index = 0;
+        }
+        cx.notify();
+    }
+
+    /// The field lost focus (a click elsewhere): close it, as the original's `onBlur`.
+    fn on_tip_field_blur(&mut self, cx: &mut Context<Self>) {
+        if self.tip_edit.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Escape/close the field without changing the link, giving the keyboard back to the note with
+    /// the caret on the link's trailing edge (`returnToLink`).
+    fn cancel_tip_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tip_edit = None;
+        if let Some(tip) = self.link_tip.clone() {
+            self.return_to_link(&tip, window);
+        }
+        cx.notify();
+    }
+
+    fn commit_tip_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(TipEditState::Text { input }) = self.tip_edit.take() else {
+            return;
+        };
+        let Some(tip) = self.link_tip.clone() else {
+            return;
+        };
+        let value = input.read(cx).content().to_string();
+        let literal = tip::edit_text_literal(&tip.inner, &value);
+        self.replace_wiki_link(&literal, cx);
+        self.focus_handle.focus(window);
+    }
+
+    fn commit_tip_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.tip_note_rows(cx);
+        let active = match &self.tip_edit {
+            Some(TipEditState::Note { index, .. }) => *index,
+            _ => 0,
+        };
+        let Some(item) = rows.get(active.min(rows.len().saturating_sub(1))).cloned() else {
+            return;
+        };
+        self.pick_tip_note(item, cx);
+        self.focus_handle.focus(window);
+    }
+
+    /// A picked note-search row: re-point the link keeping its display text (`repointLink`).
+    fn pick_tip_note(&mut self, item: WikiSuggestItem, cx: &mut Context<Self>) {
+        let Some(tip) = self.link_tip.clone() else {
+            return;
+        };
+        let target = tip::picked_target(&item, &self.host.notes);
+        let literal = tip::repoint_literal(&tip.inner, &target);
+        self.tip_edit = None;
+        self.replace_wiki_link(&literal, cx);
+    }
+
+    /// Replace the tip's whole `[[…]]` run with `replacement`, leaving the caret after it. The
+    /// replacement is re-validated against the live text so a popup left open while the block
+    /// changed under it can never splice stale offsets (`replaceWikiLink`).
+    fn replace_wiki_link(&mut self, replacement: &str, cx: &mut Context<Self>) {
+        let Some(tip) = self.link_tip.take() else {
+            self.tip_edit = None;
+            return;
+        };
+        self.tip_edit = None;
+        let Some(index) = self.document.block_index(&tip.block_id) else {
+            cx.notify();
+            return;
+        };
+        let text = self.document.text_of(index);
+        let Some(range) = tip::live_span(&text, tip.start, &tip.inner) else {
+            cx.notify();
+            return;
+        };
+        self.document.replace_text_range(
+            Cursor::new(index, range.start),
+            Cursor::new(index, range.end),
+            replacement,
+        );
+        let caret = (range.start + replacement.len()).min(self.document.text_of(index).len());
+        self.document.set_cursor(Cursor::new(index, caret), false);
+        self.after_edit(cx);
+    }
+
+    /// Give the keyboard back to the note with the caret just after the link (`returnToLink`).
+    fn return_to_link(&mut self, tip: &LinkTipState, window: &mut Window) {
+        let Some(index) = self.document.block_index(&tip.block_id) else {
+            return;
+        };
+        let len = self.document.text_of(index).len();
+        self.document
+            .set_cursor(Cursor::new(index, tip.end.min(len)), false);
+        self.focus_handle.focus(window);
+        self.table_edit = None;
     }
 
     // =========================================================================================
@@ -4542,6 +5382,9 @@ impl EntityInputHandler for BlockEditor {
             }
             return;
         }
+        if self.language_picker.is_some() && self.insert_into_language_filter(text, cx) {
+            return;
+        }
         // An explicit replacement range or a composition commit edits the marked range directly;
         // anything else is a plain character and runs the Markdown/menu funnel.
         if ime_replace_explicit(&mut self.document, range_utf16, text) {
@@ -4576,6 +5419,9 @@ impl EntityInputHandler for BlockEditor {
             if self.table_cell_ime_edit(range_utf16, new_text, true, new_selected_range_utf16) {
                 self.after_edit(cx);
             }
+            return;
+        }
+        if self.language_picker.is_some() && self.insert_into_language_filter(new_text, cx) {
             return;
         }
         // Composition text is provisional: it edits the document and is underlined, but it never
@@ -4653,6 +5499,13 @@ impl Render for BlockEditor {
         #[cfg(debug_assertions)]
         self.apply_debug_request(window, cx);
 
+        // The wiki tip follows the caret (`selectionchange`'s job in the original). The anchor is
+        // measured from the last layout pass, so a change asks for one more frame; a stationary tip
+        // settles after that second frame and stops re-requesting.
+        if self.sync_link_tip(self.focus_handle.is_focused(window)) {
+            window.request_animation_frame();
+        }
+
         let element = DocumentElement {
             editor: cx.entity(),
         };
@@ -4712,7 +5565,7 @@ impl Render for BlockEditor {
                     .track_scroll(&self.scroll_handle)
                     .child(element),
             );
-        if let Some(overlay) = self.build_overlay(cx) {
+        if let Some(overlay) = self.build_overlay(window, cx) {
             root = root.child(overlay);
         }
         root
@@ -4738,6 +5591,15 @@ impl BlockEditor {
         }
         if !escape {
             return false;
+        }
+        if self.language_picker.is_some() {
+            self.language_picker = None;
+            cx.notify();
+            return true;
+        }
+        if self.link_tip.is_some() || self.tip_edit.is_some() {
+            self.escape_link_tip(cx);
+            return true;
         }
         if self.link_editor.is_some() {
             self.link_editor = None;
@@ -4961,6 +5823,8 @@ impl Element for DocumentElement {
                 || editor.wiki_menu.is_some()
                 || editor.alt_edit.is_some()
                 || editor.link_editor.is_some()
+                || editor.language_picker.is_some()
+                || editor.link_tip.is_some()
                 || editor.drag.is_some()
                 || editor.handle_press.is_some();
             let image_store = editor.host.store.clone();
@@ -5107,6 +5971,23 @@ impl BlockEditor {
     /// Open the ⌘K link card for the selection / caret (the toolbar's link button).
     pub fn open_link_card_command(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.open_link_editor(window, cx)
+    }
+
+    /// The Edit menu's Copy: the selection as Markdown on the clipboard — the same command the ⌘C
+    /// key path runs, so the two can never drift.
+    pub fn copy_command(&mut self, cx: &mut Context<Self>) {
+        self.copy_selection_markdown(cx);
+    }
+
+    /// The Edit menu's Cut: copy the selection as Markdown, then delete it (⌘X).
+    pub fn cut_command(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.cut_selection_markdown(cx);
+    }
+
+    /// The Edit menu's Paste: plain text becomes blocks, a clipboard bitmap becomes an attachment
+    /// and an image block, and a focused table cell takes a flattened single line (⌘V).
+    pub fn paste_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_from_clipboard(window, cx);
     }
 }
 
@@ -5500,5 +6381,109 @@ mod tests {
         // One undo step for the whole cell composition.
         assert!(doc.undo());
         assert_eq!(cell(&doc, &state), "ab");
+    }
+
+    // ----- clipboard text (the Edit menu's copy/cut commands' pure half) -------------------
+
+    fn select(doc: &mut EditorDocument, anchor: (usize, usize), focus: (usize, usize)) {
+        doc.set_selection(Selection {
+            anchor: Cursor::new(anchor.0, anchor.1),
+            focus: Cursor::new(focus.0, focus.1),
+        });
+    }
+
+    #[test]
+    fn copy_serialises_the_selection_as_markdown_not_rendered_text() {
+        // Inline marks become their Markdown spelling, exactly as ⌘C writes them.
+        let mut doc = EditorDocument::new(vec![text_block("b", "say <strong>bold</strong> now")]);
+        select(&mut doc, (0, 4), (0, 8));
+        assert_eq!(selection_markdown(&mut doc), "**bold**");
+        // Plain text (⇧⌘C) is the same selection without the markup.
+        assert_eq!(selection_plain_text(&doc), "bold");
+        // A caret-only selection copies nothing.
+        select(&mut doc, (0, 4), (0, 4));
+        assert_eq!(selection_markdown(&mut doc), "");
+        assert_eq!(selection_plain_text(&doc), "");
+    }
+
+    #[test]
+    fn copy_across_blocks_keeps_whole_middle_blocks_in_block_syntax() {
+        let mut doc = EditorDocument::new(vec![
+            text_block("a", "first line"),
+            {
+                let mut heading = new_block(BlockType::Heading2, "Middle heading");
+                heading.id = "b".to_string();
+                heading
+            },
+            text_block("c", "last line"),
+        ]);
+        // From the start of block 0 to `last` in block 2: block 1 is fully selected and keeps its
+        // block-level Markdown spelling (`##`), the two edge blocks are sliced.
+        select(&mut doc, (0, 6), (2, 4));
+        let markdown = selection_markdown(&mut doc);
+        assert_eq!(markdown, "line\n## Middle heading\nlast");
+    }
+
+    #[test]
+    fn cut_removes_exactly_what_it_put_on_the_clipboard() {
+        let mut doc = EditorDocument::new(vec![text_block("a", "hello world")]);
+        select(&mut doc, (0, 6), (0, 11));
+        let cut = cut_selection(&mut doc).expect("a non-empty selection is cut");
+        assert_eq!(cut, "world");
+        assert_eq!(doc.text_of(0), "hello ");
+        // One undo puts it back, and an empty selection cuts nothing.
+        assert!(doc.undo());
+        assert_eq!(doc.text_of(0), "hello world");
+        assert_eq!(
+            doc.selection().normalized(),
+            (Cursor::new(0, 6), Cursor::new(0, 11))
+        );
+        select(&mut doc, (0, 3), (0, 3));
+        assert_eq!(cut_selection(&mut doc), None);
+        assert_eq!(doc.text_of(0), "hello world");
+    }
+
+    #[test]
+    fn cut_across_blocks_leaves_the_document_consistent() {
+        let mut doc = EditorDocument::new(vec![
+            text_block("a", "keep one"),
+            text_block("b", "second"),
+            text_block("c", "third tail"),
+        ]);
+        select(&mut doc, (0, 5), (2, 6));
+        let cut = cut_selection(&mut doc).expect("cross-block cut");
+        assert_eq!(cut, "one\nsecond\nthird ");
+        assert!(doc.undo());
+        assert_eq!(doc.blocks().len(), 3);
+        assert_eq!(doc.text_of(2), "third tail");
+    }
+
+    #[test]
+    fn paste_command_inserts_the_clipboard_text_as_markdown_blocks() {
+        // The command surface itself needs a Window/Context; the content rule it delegates to is
+        // `EditorDocument::insert_plain_text`, exercised here: blank-line separated Markdown.
+        let mut doc = EditorDocument::new(vec![text_block("a", "")]);
+        doc.set_cursor(Cursor::new(0, 0), false);
+        doc.insert_plain_text("# Title\n\n- item\n- item");
+        // The port's paste heuristic splits the text into plain blocks (Markdown block syntax is
+        // not interpreted on paste — the original's pass-1 clipboard behaviour).
+        let lines: Vec<(BlockType, &str)> = doc
+            .blocks()
+            .iter()
+            .map(|block| (block.block_type, block.html.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                (BlockType::Text, "# Title"),
+                (BlockType::Text, ""),
+                (BlockType::Text, "- item"),
+                (BlockType::Text, "- item"),
+            ]
+        );
+        // The paste is one undo step, not one per line.
+        assert!(doc.undo());
+        assert_eq!(doc.blocks().len(), 1);
+        assert_eq!(doc.text_of(0), "");
     }
 }

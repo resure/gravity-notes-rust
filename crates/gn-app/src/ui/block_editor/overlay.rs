@@ -1,5 +1,6 @@
-//! The pass-2 floating surfaces: the slash menu, the block actions menu and the block-selection
-//! toolbar.
+//! The floating surfaces: the pass-2 slash menu, block actions menu and block-selection toolbar;
+//! the pass-3 `[[` note picker, image/table hover controls and the ⌘K link card; and the pass-4
+//! code-block language/Copy pill, language picker, wiki-link tip and Copy toast.
 //!
 //! Like the app's other popups (`ui::menus`) these are **deferred** draws: a `deferred` child of the
 //! editor root, so the scroller cannot clip them and they paint above every block. Positions are
@@ -13,14 +14,16 @@
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, Div, ElementId, Hsla, IntoElement, MouseButton, SharedString,
-    Stateful, div, prelude::*, px,
+    Stateful, TextRun, Window, div, prelude::*, px, rgb, rgba, white,
 };
 
+use super::code;
 use super::menus::{
     self, BlockMenuAction, BlockMenuPage, BlockMenuRow, ColorOption, MENU_WIDTH, MenuAnchor,
     TOOLBAR_HEIGHT,
 };
-use super::{BlockEditor, BlockEditorOptions, TableAction};
+use super::tip::{self, TipAnchor, TipContent};
+use super::{BlockEditor, BlockEditorOptions, TableAction, TipEditKind, TipEditState};
 use crate::icons::{Icon, icon};
 use crate::ui::glyph::glyph;
 use gn_core::block_model::BlockType;
@@ -43,10 +46,15 @@ const TOOLBAR_WIDTH: f32 = 132.0;
 
 impl BlockEditor {
     /// Build the deferred overlay layer for this frame, or nothing when no floating surface is up.
-    pub(super) fn build_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn build_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let mut layer = div().absolute().inset_0();
         let mut anything = false;
         self.menu_rect_local = None;
+        self.tip_rect_local = None;
 
         if self.slash.is_some() {
             if let Some(card) = self.build_slash_menu(cx) {
@@ -66,8 +74,12 @@ impl BlockEditor {
                 anything = true;
             }
         }
-        // The pass-3 hover surfaces sit under the menus: image controls, the alt field, the table
-        // add/remove controls and the ⌘K link card.
+        // The hover surfaces sit under the menus: the code block's language/Copy pill, image
+        // controls, the alt field, the table add/remove controls and the ⌘K link card.
+        if let Some(toolbar) = self.build_code_toolbar(window, cx) {
+            layer = layer.child(toolbar);
+            anything = true;
+        }
         if self.hover_image.is_some() {
             if let Some(controls) = self.build_image_controls(cx) {
                 layer = layer.child(controls);
@@ -86,6 +98,12 @@ impl BlockEditor {
                 anything = true;
             }
         }
+        if self.language_picker.is_some() {
+            if let Some(card) = self.build_language_picker(window, cx) {
+                layer = layer.child(card);
+                anything = true;
+            }
+        }
         if self.wiki_menu.is_some() {
             if let Some(card) = self.build_wiki_menu(cx) {
                 layer = layer.child(card);
@@ -97,6 +115,17 @@ impl BlockEditor {
                 layer = layer.child(card);
                 anything = true;
             }
+        }
+        if self.link_tip.is_some() {
+            if let Some(tip) = self.build_wiki_tip(window, cx) {
+                layer = layer.child(tip);
+                anything = true;
+            }
+        }
+        // The toast is above everything, like the original's `z-index: 2000` feedback.
+        if let Some(toast) = self.build_toast() {
+            layer = layer.child(toast);
+            anything = true;
         }
         anything.then(|| gpui::deferred(layer).into_any_element())
     }
@@ -755,6 +784,488 @@ impl BlockEditor {
     }
 
     // -------------------------------------------------------------------------------------
+    // Code block hover toolbar (`Block.tsx` `.code-wrap:hover .code-toolbar`)
+    // -------------------------------------------------------------------------------------
+
+    /// The floating language / Copy pill at a fence's top-right corner. Shown while the pointer is
+    /// over the code box (the CSS `:hover` half) or while that block's language picker is open (the
+    /// `:focus-within` half — the picker hangs off the language button).
+    fn build_code_toolbar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let block_id = self.hover_code.clone().or_else(|| {
+            self.language_picker
+                .as_ref()
+                .map(|picker| picker.block_id.clone())
+        })?;
+        let layout = self.layout.clone()?;
+        let index = self.document.block_index(&block_id)?;
+        let block = layout.block(index)?;
+        if block.block_type != BlockType::Code {
+            return None;
+        }
+        let language = self
+            .document
+            .block(index)
+            .and_then(|block| block.language.clone());
+        let label = code::language_label(language.as_deref());
+
+        let hover_bg = self.options.bg_hover;
+        let text_3 = self.options.text_3;
+        let text_1 = self.options.text_1;
+        let mut pill = div()
+            .id("code-toolbar")
+            .absolute()
+            .h(px(code::TOOLBAR_LINE_HEIGHT
+                + 2.0 * code::TOOLBAR_BUTTON_PAD_Y
+                + 2.0 * code::TOOLBAR_PADDING))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(code::TOOLBAR_GAP))
+            .p(px(code::TOOLBAR_PADDING))
+            .rounded(px(code::TOOLBAR_RADIUS))
+            .bg(self.options.bg_paper)
+            .shadow(self.options.shadow_3.clone())
+            .font_family(self.options.font_family.clone())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+
+        let language_button = toolbar_text_button(
+            "code-lang",
+            label.clone(),
+            code::TOOLBAR_FONT_SIZE,
+            code::TOOLBAR_LINE_HEIGHT,
+            text_3,
+            text_1,
+            hover_bg,
+        );
+        let copy_button = toolbar_text_button(
+            "code-copy",
+            code::COPY_LABEL.to_string(),
+            code::TOOLBAR_FONT_SIZE,
+            code::TOOLBAR_LINE_HEIGHT,
+            text_3,
+            text_1,
+            hover_bg,
+        );
+
+        // The pill is right-aligned in the code box (`.code-toolbar { top: 6px; right: 6px }`), so
+        // its x is derived from the measured buttons: no layout pass is needed to place it.
+        let pill_width = 2.0 * code::TOOLBAR_PADDING
+            + ui_text_width(
+                window,
+                &label,
+                code::TOOLBAR_FONT_SIZE,
+                &self.options.font_family,
+            )
+            + ui_text_width(
+                window,
+                code::COPY_LABEL,
+                code::TOOLBAR_FONT_SIZE,
+                &self.options.font_family,
+            )
+            + 4.0 * code::TOOLBAR_BUTTON_PAD_X
+            + code::TOOLBAR_GAP;
+        let right = f32::from(layout.text_right()) - code::TOOLBAR_INSET;
+        let left = right - pill_width;
+        let top = f32::from(block.top) + code::TOOLBAR_INSET;
+        let (layer_left, layer_top) = self.layer_point(left, top);
+        pill = pill
+            .left(px(layer_left))
+            .top(px(layer_top))
+            .w(px(pill_width));
+
+        let language_anchor = MenuAnchor {
+            x: left + code::TOOLBAR_PADDING,
+            top,
+            bottom: top + code::TOOLBAR_LINE_HEIGHT + 2.0 * code::TOOLBAR_BUTTON_PAD_Y,
+        };
+        pill = pill.child(language_button.on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
+                this.open_language_picker(index, language_anchor, String::new(), cx);
+                this.focus_handle.focus(window);
+            },
+        )));
+        pill = pill.child(copy_button.on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
+                this.copy_code_block(index, false, cx);
+                this.focus_handle.focus(window);
+            },
+        )));
+        Some(pill.into_any_element())
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Code block language picker (`PickerMenu.tsx` from `onPickLanguage`)
+    // -------------------------------------------------------------------------------------
+
+    fn build_language_picker(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let picker = self.language_picker.clone()?;
+        let layout = self.layout.clone()?;
+        let index = self.document.block_index(&picker.block_id)?;
+        if layout.block(index).is_none() {
+            return None;
+        }
+        let current = self
+            .document
+            .block(index)
+            .and_then(|block| block.language.clone())
+            .unwrap_or_default();
+        let items = self.language_picker_items();
+        let height = code::picker_height(items.len());
+        let viewport = self.doc_viewport();
+        let (left, top) = code::place_picker(
+            (picker.anchor.x, picker.anchor.top, picker.anchor.bottom),
+            (code::PICKER_WIDTH, height),
+            viewport,
+        );
+        let (layer_left, layer_top) = self.layer_point(left, top);
+        self.menu_rect_local = Some((
+            layer_left,
+            layer_top,
+            layer_left + code::PICKER_WIDTH,
+            layer_top + height,
+        ));
+
+        let accent = self.options.accent;
+        let line = self.options.line;
+        let text_4 = self.options.text_4;
+        // The filter row: the original focuses a real input; the port keeps the editor's focus and
+        // routes typed characters into the query (see `insert_into_language_filter`).
+        let query = picker.query.clone();
+        let filter = div()
+            .flex_none()
+            .h(px(code::PICKER_FILTER_HEIGHT))
+            .mb(px(code::PICKER_FILTER_GAP))
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(accent)
+            .text_size(px(tip::TIP_FONT_SIZE))
+            .child(if query.is_empty() {
+                div()
+                    .text_color(text_4)
+                    .child("Search languages")
+                    .into_any_element()
+            } else {
+                div()
+                    .text_color(self.options.text_1)
+                    .child(query.clone())
+                    .into_any_element()
+            });
+        let mut list = div()
+            .id("language-picker-list")
+            .flex()
+            .flex_col()
+            .max_h(px(code::PICKER_LIST_MAX_HEIGHT))
+            .overflow_y_scroll();
+        if items.is_empty() {
+            list = list.child(
+                div()
+                    .flex_none()
+                    .h(px(code::PICKER_EMPTY_HEIGHT))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .text_color(self.options.text_3)
+                    .child("No match"),
+            );
+        }
+        let hover_bg = self.options.bg_hover;
+        let text_1 = self.options.text_1;
+        let text_3 = self.options.text_3;
+        let active_index = picker.active.min(items.len().saturating_sub(1));
+        for (row_index, option) in items.iter().enumerate() {
+            let active = row_index == active_index;
+            let is_current = option.token == current;
+            let mut row = language_row(
+                row_index,
+                option.label,
+                is_current,
+                active,
+                hover_bg,
+                text_1,
+                text_3,
+            );
+            let value = code::language_value(option);
+            row = row.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if let Some(picker) = &mut this.language_picker {
+                    if picker.active != row_index {
+                        picker.active = row_index;
+                        cx.notify();
+                    }
+                }
+            }));
+            let value = value.clone();
+            row = row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.apply_language(value.clone(), cx);
+                this.focus_handle.focus(window);
+            }));
+            list = list.child(row);
+        }
+
+        let card = div()
+            .id("language-picker")
+            .absolute()
+            .left(px(layer_left))
+            .top(px(layer_top))
+            .w(px(code::PICKER_WIDTH))
+            .max_h(px(menus::MENU_MAX_HEIGHT))
+            .flex()
+            .flex_col()
+            .p(px(code::PICKER_PADDING))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(line)
+            .bg(self.options.bg_paper)
+            .shadow(self.options.shadow_3.clone())
+            .text_color(self.options.text_1)
+            .font_family(crate::theme::UI_FONT)
+            .text_size(px(13.0))
+            .line_height(px(17.0))
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        Some(card.child(filter).child(list).into_any_element())
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Wiki-link tip (`WikiLinkTip.tsx` + Editor.tsx's tip render)
+    // -------------------------------------------------------------------------------------
+
+    fn build_wiki_tip(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let tip = self.link_tip.clone()?;
+        let rows = self.tip_note_rows(cx);
+        let content = match &self.tip_edit {
+            Some(TipEditState::Text { .. }) => TipContent::EditText,
+            Some(TipEditState::Note { .. }) => TipContent::ChangeNote(rows.len()),
+            None => TipContent::Actions,
+        };
+        let actions_width = tip_actions_width(window);
+        let width = content.width(actions_width);
+        let height = content.height();
+        let viewport = self.doc_viewport();
+        let placement = tip::place_tip(
+            TipAnchor {
+                x: tip.x,
+                top: tip.top,
+                bottom: tip.bottom,
+            },
+            (width, height),
+            viewport,
+        );
+        let (layer_left, layer_top) = self.layer_point(placement.left, placement.top);
+        self.tip_rect_local = Some((
+            layer_left,
+            layer_top,
+            layer_left + width,
+            layer_top + placement.max_height,
+        ));
+        let line = self.options.line;
+        let mut card = div()
+            .id("wiki-tip")
+            .absolute()
+            .left(px(layer_left))
+            .top(px(layer_top))
+            .w(px(width))
+            .max_h(px(placement.max_height))
+            .flex()
+            .p(px(tip::TIP_PADDING))
+            .overflow_y_scroll()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(line)
+            .bg(self.options.bg_paper)
+            .shadow(self.options.shadow_3.clone())
+            .text_color(self.options.text_1)
+            .font_family(crate::theme::UI_FONT)
+            .text_size(px(tip::TIP_FONT_SIZE))
+            .line_height(px(tip::TIP_LINE_HEIGHT))
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(Self::on_tip_field_key));
+
+        match &self.tip_edit {
+            Some(TipEditState::Text { input }) => {
+                let input = input.clone();
+                card = card.items_start();
+                let field = tip_field(tip::TIP_TEXT_WIDTH, input, &self.options);
+                card = card.child(field);
+            }
+            Some(TipEditState::Note { input, index }) => {
+                let input = input.clone();
+                card = card.flex_col().items_start();
+                let active = (*index).min(rows.len().saturating_sub(1));
+                let mut search = div()
+                    .w(px(tip::TIP_SEARCH_WIDTH))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0));
+                search = search.child(tip_field(tip::TIP_SEARCH_WIDTH, input, &self.options));
+                let hover_bg = self.options.bg_hover;
+                let text_3 = self.options.text_3;
+                let mut list = div().id("wiki-tip-options").flex().flex_col();
+                for (row_index, item) in rows.iter().enumerate() {
+                    let label = tip::suggestion_label(item);
+                    let detail = tip::suggestion_detail(item);
+                    let selected = row_index == active;
+                    let mut row = div()
+                        .id(("wiki-tip-option", row_index))
+                        .flex_none()
+                        .h(px(tip::TIP_OPTION_HEIGHT))
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |this| this.bg(hover_bg));
+                    if selected {
+                        row = row.bg(self.options.bg_hover);
+                    }
+                    row = row.child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(13.0))
+                            .child(SharedString::from(label)),
+                    );
+                    if let Some(detail) = detail {
+                        row = row.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.5))
+                                .text_color(text_3)
+                                .child(SharedString::from(detail)),
+                        );
+                    }
+                    row = row.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if let Some(TipEditState::Note { index, .. }) = &mut this.tip_edit {
+                            if *index != row_index {
+                                *index = row_index;
+                                cx.notify();
+                            }
+                        }
+                    }));
+                    let item = item.clone();
+                    row = row.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            this.pick_tip_note(item.clone(), cx);
+                            this.focus_handle.focus(window);
+                        }),
+                    );
+                    list = list.child(row);
+                }
+                if rows.is_empty() {
+                    list = list.child(
+                        div()
+                            .flex_none()
+                            .h(px(tip::TIP_OPTION_HEIGHT))
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .text_color(self.options.text_3)
+                            .child("No matching notes"),
+                    );
+                }
+                search = search.child(list);
+                card = card.child(search);
+            }
+            None => {
+                // Open / Change note / Edit text / Unlink, in the original's DOM order.
+                card = card.flex_row().items_center().gap(px(tip::TIP_ROW_GAP));
+                let open_tip = tip.clone();
+                card = card.child(
+                    tip_text_button("wiki-tip-open", "Open", false, &self.options).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            let _ = &open_tip;
+                            this.open_link_tip(cx);
+                        }),
+                    ),
+                );
+                card = card.child(
+                    tip_text_button("wiki-tip-change", "Change note", false, &self.options)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.begin_tip_edit(TipEditKind::Note, window, cx);
+                        })),
+                );
+                card = card.child(
+                    tip_text_button("wiki-tip-edit", "Edit text", false, &self.options).on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.begin_tip_edit(TipEditKind::Text, window, cx);
+                        }),
+                    ),
+                );
+                let unlink_tip = tip.clone();
+                card = card.child(
+                    tip_text_button("wiki-tip-unlink", "Unlink", false, &self.options).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            let literal = tip::unlink_literal(&unlink_tip.inner);
+                            this.replace_wiki_link(&literal, cx);
+                        }),
+                    ),
+                );
+            }
+        }
+        Some(card.into_any_element())
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Transient feedback toast (`.toast`; `onCopyCode`'s "Copied")
+    // -------------------------------------------------------------------------------------
+
+    fn build_toast(&self) -> Option<AnyElement> {
+        let toast = self.toast.as_ref()?;
+        let shadow = gpui::BoxShadow {
+            color: rgba(0x0f0f0f2e).into(),
+            offset: gpui::point(px(0.0), px(4.0)),
+            blur_radius: px(12.0),
+            spread_radius: px(0.0),
+        };
+        Some(
+            div()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .bottom(px(24.0))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(0x37352f))
+                        .text_color(white())
+                        .text_size(px(13.0))
+                        .line_height(px(17.0))
+                        .font_family(crate::theme::UI_FONT)
+                        .shadow(vec![shadow])
+                        .child(toast.message.clone()),
+                )
+                .into_any_element(),
+        )
+    }
+
+    // -------------------------------------------------------------------------------------
     // Image hover controls + alt field
     // -------------------------------------------------------------------------------------
 
@@ -1214,4 +1725,156 @@ fn swatch_colors(
         Some(index) => (options.note_colors[index], options.bg_paper),
         None => (options.text_1, options.bg_paper),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Small element builders shared by the code toolbar and the wiki tip
+// ---------------------------------------------------------------------------------------------
+
+/// The measured width of one line of UI text (the toolbars size themselves from their labels, like
+/// the browser would).
+fn ui_text_width(window: &mut Window, text: &str, font_size: f32, family: &SharedString) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: gpui::font(family.clone()),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    f32::from(
+        window
+            .text_system()
+            .shape_line(
+                SharedString::from(text.to_string()),
+                px(font_size),
+                &[run],
+                None,
+            )
+            .width,
+    )
+}
+
+/// One quiet text button of the code toolbar (`.code-lang`, `.code-copy`): 2px 6px padding, 3px
+/// radius, 12px text at the lighter ink, hover wash + body ink.
+fn toolbar_text_button(
+    id: &'static str,
+    label: String,
+    font_size: f32,
+    line_height: f32,
+    color: Hsla,
+    hover_color: Hsla,
+    hover_bg: Hsla,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(code::TOOLBAR_BUTTON_PAD_X))
+        .py(px(code::TOOLBAR_BUTTON_PAD_Y))
+        .rounded(px(code::TOOLBAR_BUTTON_RADIUS))
+        .text_size(px(font_size))
+        .line_height(px(line_height))
+        .text_color(color)
+        .cursor_pointer()
+        .hover(move |this| this.bg(hover_bg).text_color(hover_color))
+        .child(label)
+}
+
+/// One row of the language picker (`.menu-item`): 32px, 7px radius, 10px inset, label left, tick on
+/// the current language.
+fn language_row(
+    index: usize,
+    label: &'static str,
+    current: bool,
+    active: bool,
+    hover_bg: Hsla,
+    text_1: Hsla,
+    text_3: Hsla,
+) -> Stateful<Div> {
+    let mut row = div()
+        .id(("language-row", index))
+        .flex_none()
+        .h(px(code::PICKER_ROW_HEIGHT))
+        .px(px(10.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(11.0))
+        .rounded(px(7.0))
+        .cursor_pointer()
+        .text_color(text_1)
+        .hover(move |this| this.bg(hover_bg));
+    if active {
+        row = row.bg(hover_bg);
+    }
+    row = row.child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(label),
+    );
+    if current {
+        row = row.child(div().flex_none().child(glyph("TickIcon", 16.0, text_3)));
+    }
+    row
+}
+
+/// The wiki tip's action button (`.wiki-tip-btn`): 3px 8px padding, 4px radius, 13px body ink,
+/// hover wash.
+fn tip_text_button(
+    id: &'static str,
+    label: &'static str,
+    _active: bool,
+    options: &BlockEditorOptions,
+) -> Stateful<Div> {
+    let hover_bg = options.bg_hover;
+    div()
+        .id(id)
+        .px(px(tip::TIP_BUTTON_PAD_X))
+        .py(px(tip::TIP_BUTTON_PAD_Y))
+        .rounded(px(tip::TIP_BUTTON_RADIUS))
+        .text_size(px(tip::TIP_FONT_SIZE))
+        .line_height(px(tip::TIP_LINE_HEIGHT))
+        .text_color(options.text_1)
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .hover(move |this| this.bg(hover_bg))
+        .child(label)
+}
+
+/// The tip's text field shell (`.wiki-tip-input`): 26px tall, 1px accent border, 6px radius, paper
+/// fill, 8px horizontal inset around the real `TextInput`.
+fn tip_field(
+    width: f32,
+    input: gpui::Entity<crate::widgets::text_input::TextInput>,
+    options: &BlockEditorOptions,
+) -> Div {
+    div()
+        .flex_none()
+        .w(px(width))
+        .h(px(tip::TIP_FIELD_HEIGHT))
+        .px(px(tip::TIP_FIELD_PAD_X))
+        .flex()
+        .items_center()
+        .rounded(px(tip::TIP_FIELD_RADIUS))
+        .border_1()
+        .border_color(options.accent)
+        .bg(options.bg_paper)
+        .child(div().flex_1().min_w_0().child(input))
+}
+
+/// The actions row's natural width: the buttons' labels + their padding, the 2px gaps, the 4px
+/// wrapper padding (`WikiLinkTip`'s content-driven row).
+fn tip_actions_width(window: &mut Window) -> f32 {
+    let labels = ["Open", "Change note", "Edit text", "Unlink"];
+    let family = SharedString::new_static(crate::theme::UI_FONT);
+    let buttons: f32 = labels
+        .iter()
+        .map(|label| {
+            ui_text_width(window, label, tip::TIP_FONT_SIZE, &family) + 2.0 * tip::TIP_BUTTON_PAD_X
+        })
+        .sum();
+    2.0 * tip::TIP_PADDING + buttons + 3.0 * tip::TIP_ROW_GAP
 }
