@@ -67,10 +67,10 @@ case-for-case (395 gn-core tests).
 
 ## Known platform gaps (deliberate, documented)
 
-- gpui 0.2.2 `TextRun` has no letter-spacing and no per-run font size: Sol's -0.003em/-0.01em
-  tracking and `.875em` inline-code sizing are approximated (chips use a per-run flex row to get
-  exact padding/radius; titles miss ~1–2% advance width). Vendoring gpui to add CoreText kern
-  support is the path to exact tracking.
+- gpui is vendored (`vendor/gpui`) with one addition: `TextStyle::letter_spacing` becomes a CoreText
+  kerning attribute, so Sol's CSS tracking (`-0.003em` body, `-0.01em` title, `+0.005em` caps
+  labels, …) is now exact. Remaining platform gap: per-run font size (`.875em` inline code is
+  approximated with a flex-row chip instead).
 - gpui CoreText rasterises weight 600 slightly heavier than the browser; app-wide.
 - Syntax highlighting covers the common languages with a hand-written tokenizer (JSON/JS/TS, Rust,
   Python, SQL, HTML/XML, CSS, Bash, Markdown) rather than highlight.js's full grammar set; exotic
