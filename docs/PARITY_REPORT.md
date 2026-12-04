@@ -40,7 +40,7 @@ case-for-case (395 gn-core tests).
 | Backlinks drawer at the pane foot | yes | yes | `ui::panels` (folder-grouped; shown even at 0) |
 | Optional editor toolbar | yes | yes | marks, undo/redo, block-type picker and ⌘K links run real editor commands; the style/colour dropdowns still point at the gutter menu |
 | Note icons (experimental) + emoji | yes | yes | tile/emoji/glyph in list + title |
-| Keyboard shortcuts (47-row table) | yes | yes | table ported; app-level chords bound, list/search scoped, ⌘' opens the transient list peek, F2 renames in place |
+| Keyboard shortcuts (47-row table) | yes | yes | table ported; app-level chords bound with a real macOS menu bar (Edit/View/Window), list/search scoping, ⌘' transient list peek, F2 inline rename |
 | Narrow (≤700px) single-pane push layout, mobile top bar with Back, folder drawer | yes | yes | `MobilePane` + narrow branches; rail drawer over the list with scrim; ⋯ opens the note actions in the editor pane; verified at 560×700. The original's swipe-back listens to TouchEvents, which don't exist on macOS desktop — the Back button and Escape cover the same flow |
 | Multiple windows (per-note "Open in New Window", workspace windows) | yes | yes (note-row menu + workspace windows; cascade placement) | verified: second window opens the requested note in its own view |
 
@@ -54,9 +54,9 @@ case-for-case (395 gn-core tests).
 | Block/inline colours (Notion palette, `{red}(…)`) | yes | rendered; pickers next | pass 2 |
 | Tables (GFM, alignment, widths/pad round-trip) | yes | yes | cell caret editing, Tab/Shift-Tab/Enter navigation, insert row/column, hover toolbar; no multi-cell selection/resize |
 | Images: `Attachments/` display, paste/drop/pick, click-to-zoom lightbox | yes | yes (paste-from-clipboard and Finder-drop paths code-verified, not CLI-capturable) | `ui::images` + `ui::lightbox`; editor paints real pixels, hover controls for expand/alt/replace |
-| Wiki links `[[…]]` chips, `[[` suggestions, follow, backlinks | yes | yes | chips hide brackets/alias while the caret is outside, ranked `[[` picker with create row, first click/⌘↵ follows (creates missing notes); link-tip popup not ported |
+| Wiki links `[[…]]` chips, `[[` suggestions, tip popup, follow, backlinks | yes | yes | chips hide brackets/alias while the caret is outside; ranked `[[` picker with create row; caret-in-link tip (Open / Change note / Edit text / Unlink) with a ranked note-search repoint flow; ⌘-click/⌘↵ and the tip's Open follow (creating missing notes); backlinks drawer |
 | Callouts / cuts / toggles (YFM + Obsidian) | yes | rendered; kind pickers next | |
-| Code blocks + syntax highlighting + language picker + copy | yes | rendered + language caption + hljs-style token colours for the common languages | language picker/copy next; tokenizer is hand-written, so exotic languages fall back to plain text |
+| Code blocks + syntax highlighting + language picker + copy | yes | yes | hover pill with the original's 29-entry language picker (Plain text = no info string) and Copy with a "Copied" toast; hljs-style token colours for the common languages (hand-written tokenizer) |
 | Raw Markdown source mode (⌘⇧;) | CodeMirror | custom gpui editor 14/22.4 mono, IME/selection/undo/list continuation, Markdown syntax highlighting in the original's palette | native screenshots pending a locked session; unit tests cover tokenization |
 | Read-only preview (⌘⇧P), YFM structure | yes | yes | block-kind coverage incl. tables/callouts/code, inline chips verified pixel-wise |
 | Round-trip guard: unrepresentable notes open on source + notice | yes | yes | `is_round_trip_stable` |
@@ -75,6 +75,9 @@ case-for-case (395 gn-core tests).
 - Syntax highlighting covers the common languages with a hand-written tokenizer (JSON/JS/TS, Rust,
   Python, SQL, HTML/XML, CSS, Bash, Markdown) rather than highlight.js's full grammar set; exotic
   languages render as plain text.
+- Hover surfaces (image controls, table toolbar, code pill) show/hide instantly rather than with the
+  original's 100–120ms opacity transition; gpui has no CSS transitions.
+- The URL `[text](url)` anchor tip and image drag-resize (`=WxH` grip) are not ported yet.
 - Wiki-link tip popup (Open / Edit text / Change note / Unlink) and URL-link alias editing are not
   ported; re-point by editing the brackets or through ⌘K. Link style isn't decorated inside table
   cells yet.

@@ -22,6 +22,8 @@ between both apps without migration.
 crates/gn-core   pure domain, no UI: folder store + watcher, metadata sidecar, Markdown <-> block
                  model, search ranking, folder tree, wiki links, settings, shortcut table,
                  zip export/import, clipboard conversion — 395 unit tests
+vendor/gpui      gpui 0.2.2 with one addition: CSS `letter-spacing` support in the text shaper
+                 (TextStyle.letter_spacing → TextRun → CoreText kerning); everything else is upstream
 crates/gn-app    the gpui application: window/chrome, note list + rail, block editor, source
                  editor, preview, menus, dialogs, images/lightbox, themes/fonts, persistence
 scripts/         demo-vault generator, window capture, debug-shot driver, icon pipeline
