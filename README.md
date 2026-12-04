@@ -55,8 +55,11 @@ cargo test                 # 395 core + ~300 app tests
 cargo check
 ```
 
-Every capture script sets `GN_NO_FOCUS=1`, so automated runs open their window **without taking
-focus** from whatever you're doing (set `GN_NO_FOCUS=0` to get the normal foreground behaviour).
+**Debug builds launch in the background by default**: `cargo run` opens its window without taking
+focus from your terminal/editor (`GN_FOCUS=1 cargo run` forces the normal foreground behaviour).
+Release builds are normal foreground apps, and every capture script also sets `GN_NO_FOCUS=1`
+explicitly. Mechanically the vendored gpui picks the macOS *accessory* activation policy for these
+runs, so ordered-front windows render and stay capturable without activating the app.
 Screenshot/behaviour verification without synthetic input events (macOS blocks them in unattended
 sessions):
 

@@ -194,9 +194,11 @@ their first frames — the capture scripts warn about this because captures then
 
 ## Dev ergonomics
 
-- `GN_NO_FOCUS=1` launches the app in background mode: the window opens unfocused and the app never
-  activates itself, so scripted runs and capture suites no longer steal focus. Every capture script
-  sets it automatically; plain `cargo run` keeps the normal foreground launch.
+- Background launch mode (no focus stealing): **debug builds default to it**, so `cargo run`
+  during development never pulls focus; release builds stay foreground. `GN_FOCUS=1` forces
+  foreground, `GN_NO_FOCUS=1` forces background (all capture scripts set the latter). The vendored
+  gpui switches macOS to the accessory activation policy for background runs, so windows render and
+  capture normally without activating the app.
 - `scripts/capture-evidence.sh` regenerates `docs/evidence/`, and the block-editor debug hooks
   (`GN_BLOCK_DEBUG=codetoolbar|langpicker|codecopy|wikitip[:edit|change|broken]|compose|…`) drive
   every hover/popup surface for screenshots.

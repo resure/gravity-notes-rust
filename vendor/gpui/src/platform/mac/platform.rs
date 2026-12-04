@@ -16,7 +16,9 @@ use anyhow::{Context as _, anyhow};
 use block::ConcreteBlock;
 use cocoa::{
     appkit::{
-        NSApplication, NSApplicationActivationPolicy::NSApplicationActivationPolicyRegular,
+        NSApplication,
+        NSApplicationActivationPolicy::{NSApplicationActivationPolicyAccessory,
+            NSApplicationActivationPolicyRegular},
         NSEventModifierFlags, NSMenu, NSMenuItem, NSModalResponse, NSOpenPanel, NSPasteboard,
         NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeRTFD, NSPasteboardTypeString,
         NSPasteboardTypeTIFF, NSSavePanel, NSWindow,
@@ -1387,7 +1389,18 @@ extern "C" fn will_finish_launching(_this: &mut Object, _: Sel, _: id) {
 extern "C" fn did_finish_launching(this: &mut Object, _: Sel, _: id) {
     unsafe {
         let app: id = msg_send![APP_CLASS, sharedApplication];
-        app.setActivationPolicy_(NSApplicationActivationPolicyRegular);
+        // Local addition (see the vendoring note in the repo README): `GN_NO_FOCUS` launches the
+        // binary as an accessory app, so showing its window does not steal activation from whatever
+        // the developer is working in. Plain launches keep the regular app behaviour.
+        let background = std::env::var("GN_NO_FOCUS")
+            .map(|value| value != "0")
+            .unwrap_or(false)
+            || std::env::var_os("GN_BACKGROUND").is_some();
+        if background {
+            app.setActivationPolicy_(NSApplicationActivationPolicyAccessory);
+        } else {
+            app.setActivationPolicy_(NSApplicationActivationPolicyRegular);
+        }
 
         let notification_center: *mut Object =
             msg_send![class!(NSNotificationCenter), defaultCenter];

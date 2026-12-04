@@ -27,8 +27,29 @@ use crate::app::GravityNotes;
 use crate::assets::Assets;
 
 /// Whether this launch should stay out of the user's way: windows open without taking focus and
-/// the app never activates itself. `GN_NO_FOCUS=1` (used by every capture/dev script) makes the
-/// app render and remain scriptable while you keep working in another app.
+/// the app never activates itself.
+///
+/// Policy: **debug builds stay in the background by default** so `cargo run` during development
+/// never steals focus; release builds launch in the foreground like a normal app. `GN_NO_FOCUS=1`
+/// forces background, `GN_FOCUS=1` forces foreground (either one wins over the build default).
+/// Every capture/dev script sets `GN_NO_FOCUS=1` explicitly.
+fn should_launch_in_background() -> bool {
+    let env_flag = |name: &str| {
+        std::env::var(name)
+            .map(|value| value != "0")
+            .unwrap_or(false)
+    };
+    if env_flag("GN_FOCUS") {
+        return false;
+    }
+    if env_flag("GN_NO_FOCUS") || std::env::var_os("GN_BACKGROUND").is_some() {
+        return true;
+    }
+    cfg!(debug_assertions)
+}
+
+/// Whether this launch should stay out of the user's way (resolved policy, see
+/// [`should_launch_in_background`]).
 fn launches_in_background() -> bool {
     std::env::var("GN_NO_FOCUS")
         .map(|value| value != "0")
@@ -37,6 +58,13 @@ fn launches_in_background() -> bool {
 }
 
 fn main() {
+    if should_launch_in_background() {
+        // Tell the platform layer (vendored gpui reads this to pick the app activation policy).
+        // SAFETY: this runs first, single-threaded, before any other thread touches the env.
+        unsafe {
+            std::env::set_var("GN_BACKGROUND", "1");
+        }
+    }
     let application = Application::new().with_assets(Assets);
     application.run(|cx: &mut App| {
         fonts::load(cx);
