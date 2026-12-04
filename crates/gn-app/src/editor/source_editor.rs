@@ -1977,6 +1977,32 @@ impl SourceEditor {
         self.apply_edit(range, &text, EditKind::Other, window, cx);
     }
 
+    // ── Command surface for the app's macOS Edit menu ──────────────────────────────────────
+    // The key handlers are the primary path; the menu routes into the same internals.
+
+    /// Copy the selection (the Edit menu / ⌘C equivalent).
+    pub fn copy_command(&mut self, cx: &mut Context<Self>) {
+        self.copy_selection(cx);
+    }
+
+    /// Cut the selection (the Edit menu / ⌘X equivalent).
+    pub fn cut_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cut(window, cx);
+    }
+
+    /// Paste the clipboard at the caret (the Edit menu / ⌘V equivalent).
+    pub fn paste_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste(window, cx);
+    }
+
+    pub fn undo_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.undo_action(window, cx);
+    }
+
+    pub fn redo_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.redo_action(window, cx);
+    }
+
     fn undo_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current_text = self.buffer.as_str().to_string();
         let current_selection = self.selection;

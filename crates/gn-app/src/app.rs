@@ -3371,3 +3371,109 @@ fn remap_metadata_prefix(
     next.active = next.active.as_deref().map(map_id);
     next
 }
+
+
+/// Which editing surface has keyboard focus, for the macOS Edit menu's routing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FocusSurface {
+    BlockEditor,
+    SourceEditor,
+    Other,
+}
+
+impl GravityNotes {
+    fn focused_surface(&self, window: &Window, cx: &gpui::App) -> FocusSurface {
+        let Some(focused) = window.focused(cx) else {
+            return FocusSurface::Other;
+        };
+        if let Some(editor) = &self.block_editor {
+            let handle = gpui::Focusable::focus_handle(&*editor.read(cx), cx);
+            if handle == focused {
+                return FocusSurface::BlockEditor;
+            }
+        }
+        if let Some(editor) = &self.source_editor {
+            let handle = gpui::Focusable::focus_handle(&*editor.read(cx), cx);
+            if handle == focused {
+                return FocusSurface::SourceEditor;
+            }
+        }
+        FocusSurface::Other
+    }
+
+    pub fn on_edit_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.focused_surface(window, cx) {
+            FocusSurface::BlockEditor => {
+                if let Some(editor) = self.block_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.undo_command(cx));
+                }
+            }
+            FocusSurface::SourceEditor => {
+                if let Some(editor) = self.source_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.undo_command(window, cx));
+                }
+            }
+            FocusSurface::Other => {}
+        }
+    }
+
+    pub fn on_edit_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.focused_surface(window, cx) {
+            FocusSurface::BlockEditor => {
+                if let Some(editor) = self.block_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.redo_command(cx));
+                }
+            }
+            FocusSurface::SourceEditor => {
+                if let Some(editor) = self.source_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.redo_command(window, cx));
+                }
+            }
+            FocusSurface::Other => {}
+        }
+    }
+
+    pub fn on_about_app(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(DialogKind::About, cx);
+    }
+
+    pub fn on_menu_cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_surface(window, cx) == FocusSurface::SourceEditor {
+            if let Some(editor) = self.source_editor.clone() {
+                let _ = editor.update(cx, |editor, cx| editor.cut_command(window, cx));
+            }
+        }
+    }
+
+    pub fn on_menu_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_surface(window, cx) == FocusSurface::SourceEditor {
+            if let Some(editor) = self.source_editor.clone() {
+                let _ = editor.update(cx, |editor, cx| editor.copy_command(cx));
+            }
+        }
+    }
+
+    pub fn on_menu_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_surface(window, cx) == FocusSurface::SourceEditor {
+            if let Some(editor) = self.source_editor.clone() {
+                let _ = editor.update(cx, |editor, cx| editor.paste_command(window, cx));
+            }
+        }
+    }
+
+    pub fn on_menu_select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.focused_surface(window, cx) {
+            FocusSurface::BlockEditor => {
+                if let Some(editor) = self.block_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.select_all(cx));
+                }
+            }
+            FocusSurface::SourceEditor => {
+                if let Some(editor) = self.source_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.select_all(cx));
+                }
+            }
+            FocusSurface::Other => {}
+        }
+    }
+}

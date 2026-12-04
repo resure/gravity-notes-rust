@@ -18,15 +18,13 @@ mod widgets;
 
 use gpui::{
     App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, WindowBackgroundAppearance,
-    WindowBounds, WindowOptions, actions, px, size,
+    WindowBounds, WindowOptions, px, size,
 };
 
 use crate::widgets::text_input;
 
 use crate::app::GravityNotes;
 use crate::assets::Assets;
-
-actions!(gravity_notes, [About]);
 
 fn main() {
     let application = Application::new().with_assets(Assets);
@@ -85,21 +83,56 @@ fn main() {
             KeyBinding::new("cmd-d", actions::DuplicateNote, None),
             KeyBinding::new("cmd-shift-backspace", actions::TrashNote, None),
             KeyBinding::new("cmd-shift-t", actions::ToggleTheme, None),
+            // Edit-menu chords. The editors keep their own internal undo/redo handlers out of the
+            // binding path; these dispatch to the same command surface.
+            KeyBinding::new("cmd-z", actions::EditUndo, None),
+            KeyBinding::new("cmd-shift-z", actions::EditRedo, None),
+            KeyBinding::new("ctrl-cmd-f", actions::EnterFullScreen, None),
+            KeyBinding::new("cmd-m", actions::MoveSelected, Some("NoteList")),
         ]);
-        cx.on_action(|_: &About, cx: &mut App| cx.activate(true));
         cx.set_menus(vec![
             Menu {
                 name: "Gravity Notes".into(),
                 items: vec![
-                    MenuItem::action("About Gravity Notes", About),
+                    MenuItem::action("About Gravity Notes", actions::AboutApp),
+                    MenuItem::separator(),
+                    MenuItem::action("Settings\u{2026}", actions::OpenSettings),
+                    MenuItem::separator(),
+                    MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
                     MenuItem::separator(),
                     MenuItem::action("Quit Gravity Notes", actions::Quit),
+                ],
+            },
+            Menu {
+                name: "Edit".into(),
+                items: vec![
+                    MenuItem::action("Undo", actions::EditUndo),
+                    MenuItem::action("Redo", actions::EditRedo),
+                    MenuItem::separator(),
+                    MenuItem::action("Cut", crate::widgets::text_input::Cut),
+                    MenuItem::action("Copy", crate::widgets::text_input::Copy),
+                    MenuItem::action("Paste", crate::widgets::text_input::Paste),
+                    MenuItem::separator(),
+                    MenuItem::action("Select All", crate::widgets::text_input::SelectAll),
+                ],
+            },
+            Menu {
+                name: "View".into(),
+                items: vec![
+                    MenuItem::action("Show / Hide Left Panel", actions::ToggleSidebar),
+                    MenuItem::action("Show / Hide Folders", actions::ToggleRail),
+                    MenuItem::separator(),
+                    MenuItem::action("Preview", actions::TogglePreview),
+                    MenuItem::action("Markup", actions::ToggleSourceMode),
+                    MenuItem::separator(),
+                    MenuItem::action("Enter Full Screen", actions::EnterFullScreen),
                 ],
             },
             Menu {
                 name: "Window".into(),
                 items: vec![
                     MenuItem::action("Minimise", actions::MinimizeWindow),
+                    MenuItem::action("Zoom", actions::ZoomWindow),
                     MenuItem::separator(),
                     MenuItem::action("Close Window", actions::CloseWindow),
                 ],
