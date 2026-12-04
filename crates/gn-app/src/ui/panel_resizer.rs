@@ -8,10 +8,7 @@
 //! Shared range for both panels (the rail and the list read as one family): 160–480px, plus a
 //! gesture-time cap that keeps at least `EDITOR_MIN_WIDTH` for the editor.
 
-use gpui::{
-    AnyElement, Context, IntoElement, MouseButton, MouseDownEvent,
-    div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, IntoElement, MouseButton, MouseDownEvent, div, prelude::*, px};
 
 use crate::app::GravityNotes;
 
@@ -94,4 +91,3 @@ pub fn render(
     el = el.child(strip).child(line);
     el.into_any_element()
 }
-

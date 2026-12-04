@@ -27,16 +27,16 @@ use gpui::{
 use gn_core::block_model::{Block, BlockType, ColumnAlign, TableData};
 use gn_core::types::NoteMeta;
 
+use super::BlockEditorOptions;
 use super::decorate::{self, Decorated, WikiLinkSpan};
 use super::document::{Cursor, EditorDocument};
 use super::menus;
 use super::styles::{self, BlockStyle};
 use super::table::CellPos;
-use super::BlockEditorOptions;
 use crate::theme::NoteColor;
 use crate::ui::images::ImageSize;
-use crate::ui::syntax;
 use crate::ui::inline::{InlineDoc, Marks};
+use crate::ui::syntax;
 
 /// The caret-space ↔ shaped-text mapping of a decorated block. `None` for plain text, where the two
 /// spaces are identical. Owned by the shaped entry so a cache hit keeps the exact map it was shaped
@@ -161,8 +161,7 @@ impl ShapingCache {
 
     fn end(&mut self) {
         let generation = self.generation;
-        self.entries
-            .retain(|_, (used, _)| *used + 2 > generation);
+        self.entries.retain(|_, (used, _)| *used + 2 > generation);
     }
 
     pub fn clear(&mut self) {
@@ -286,16 +285,14 @@ fn shape_cached(
     if let Some(block) = cache.get(&key) {
         return block;
     }
-    let lines: Vec<WrappedLine> = match window.text_system().shape_text(
-        text.clone(),
-        font_size,
-        &runs,
-        wrap_width,
-        None,
-    ) {
-        Ok(lines) => lines.into_vec(),
-        Err(_) => Vec::new(),
-    };
+    let lines: Vec<WrappedLine> =
+        match window
+            .text_system()
+            .shape_text(text.clone(), font_size, &runs, wrap_width, None)
+        {
+            Ok(lines) => lines.into_vec(),
+            Err(_) => Vec::new(),
+        };
     let mut line_starts = Vec::new();
     let mut offset = 0usize;
     for piece in text.split('\n') {
@@ -364,7 +361,13 @@ fn note_color_index(color: NoteColor) -> usize {
 /// italic / strike / underline / mark / note colours / links) but can also switch to the mono
 /// family for `<code>` and `<samp>`, which `editor.css` asks for and a single-family run builder
 /// cannot express.
-fn push_run(runs: &mut Vec<TextRun>, marks: &Marks, style: &RunStyle, options: &BlockEditorOptions, len: usize) {
+fn push_run(
+    runs: &mut Vec<TextRun>,
+    marks: &Marks,
+    style: &RunStyle,
+    options: &BlockEditorOptions,
+    len: usize,
+) {
     let mut color = if style.dim {
         options.text_3
     } else {
@@ -661,11 +664,7 @@ impl DocLayout {
                     caret_height,
                 )
             }
-            None => (
-                origin.x,
-                origin.y,
-                px(block.style.line_height.max(16.0)),
-            ),
+            None => (origin.x, origin.y, px(block.style.line_height.max(16.0))),
         };
         Some(Bounds::new(point(x, y), size(px(1.5), height)))
     }
@@ -786,7 +785,10 @@ impl DocLayout {
             left = left.min(block.left(self));
             right = right.max(block.left(self) + px(block.style.text_left));
         }
-        Some(Bounds::new(point(left, top), size(right - left, bottom - top)))
+        Some(Bounds::new(
+            point(left, top),
+            size(right - left, bottom - top),
+        ))
     }
 
     /// The cursor nearest an element-local point (click / drag hit testing).
@@ -847,12 +849,10 @@ impl DocLayout {
     /// affordances.
     pub fn image_at(&self, position: Point<Pixels>) -> Option<&BlockLayout> {
         self.blocks.iter().find(|block| {
-            block.block_type == BlockType::Image
-                && block.image.is_some()
-                && {
-                    let rect = self.image_rect(block).expect("image layout");
-                    rect.contains(&position)
-                }
+            block.block_type == BlockType::Image && block.image.is_some() && {
+                let rect = self.image_rect(block).expect("image layout");
+                rect.contains(&position)
+            }
         })
     }
 
@@ -922,13 +922,24 @@ impl DocLayout {
 
     /// The caret rectangle inside a table cell: the cell text's shaped offset, or the cell origin
     /// for an empty cell.
-    pub fn table_caret_rect(&self, block: &BlockLayout, pos: CellPos, offset: usize) -> Option<Bounds<Pixels>> {
+    pub fn table_caret_rect(
+        &self,
+        block: &BlockLayout,
+        pos: CellPos,
+        offset: usize,
+    ) -> Option<Bounds<Pixels>> {
         let table = block.table.as_ref()?;
         if pos.row >= table.rows.len() || pos.column >= table.columns.len() {
             return None;
         }
-        let x: f32 = table.columns[..pos.column].iter().map(|width| f32::from(*width)).sum();
-        let y: f32 = table.rows[..pos.row].iter().map(|height| f32::from(*height)).sum();
+        let x: f32 = table.columns[..pos.column]
+            .iter()
+            .map(|width| f32::from(*width))
+            .sum();
+        let y: f32 = table.rows[..pos.row]
+            .iter()
+            .map(|height| f32::from(*height))
+            .sum();
         let origin = point(
             block.left(self) + px(2.0) + px(x) + px(styles::CELL_PAD_X),
             block.top + px(1.0) + px(y) + px(styles::CELL_PAD_Y),
@@ -938,8 +949,12 @@ impl DocLayout {
             .get(pos.row)
             .and_then(|row| row.get(pos.column))
             .and_then(|cell| cell.as_ref());
-        let height = px(table.rows.get(pos.row).map(|h| f32::from(*h)).unwrap_or(0.0))
-            .min(px(styles::CELL_PAD_Y * 2.0 + 15.0 * 1.6));
+        let height = px(table
+            .rows
+            .get(pos.row)
+            .map(|h| f32::from(*h))
+            .unwrap_or(0.0))
+        .min(px(styles::CELL_PAD_Y * 2.0 + 15.0 * 1.6));
         let (caret_x, caret_y, caret_height) = match shaped {
             Some(shaped) => {
                 let caret = shaped.caret_point(offset);
@@ -959,7 +974,12 @@ impl DocLayout {
     }
 
     /// The caret offset inside a table cell nearest an element-local point.
-    pub fn table_cell_offset(&self, block: &BlockLayout, pos: CellPos, position: Point<Pixels>) -> usize {
+    pub fn table_cell_offset(
+        &self,
+        block: &BlockLayout,
+        pos: CellPos,
+        position: Point<Pixels>,
+    ) -> usize {
         let Some(table) = block.table.as_ref() else {
             return 0;
         };
@@ -1068,9 +1088,12 @@ pub fn decorated_runs(
             decorated.display_offset(end),
         )
     });
-    let marked = style
-        .marked
-        .map(|(start, end)| (decorated.display_offset(start), decorated.display_offset(end)));
+    let marked = style.marked.map(|(start, end)| {
+        (
+            decorated.display_offset(start),
+            decorated.display_offset(end),
+        )
+    });
     let mut cuts: Vec<usize> = vec![0, total];
     for (start, end) in [selection, marked].into_iter().flatten() {
         cuts.push(start.min(total));
@@ -1176,7 +1199,11 @@ pub fn layout_document(
         let block = document.blocks()[*index].clone();
         let inline = document.inline_doc(*index);
         let list_number = list_numbers.get(&block.id).map(|number| number.ordinal);
-        let placeholder = placeholder_for(&block, focused.is_some_and(|c| c.block == *index), only_block);
+        let placeholder = placeholder_for(
+            &block,
+            focused.is_some_and(|c| c.block == *index),
+            only_block,
+        );
         let selection = document.selection_within(*index);
         let marked = document.marked_within(*index);
         let caret = focused.filter(|cursor| cursor.block == *index);
@@ -1212,10 +1239,10 @@ pub fn layout_document(
 
         let style = styles::style_for(block, options);
         let block_depth_inset = px(depth as f32 * styles::DEPTH_INDENT);
-        let text_width = px(
-            f32::from(content_width - block_depth_inset - px(style.text_left) - px(style.text_right))
-                .max(16.0),
-        );
+        let text_width = px(f32::from(
+            content_width - block_depth_inset - px(style.text_left) - px(style.text_right),
+        )
+        .max(16.0));
 
         let mut layout = BlockLayout {
             index: visible[visible_position],
@@ -1235,8 +1262,14 @@ pub fn layout_document(
             collapsed: block.collapsed.unwrap_or(false),
             // `.block[data-color='red']` recolours the text; `red_background` only paints the wash,
             // leaving the ink alone (see the two families of rules in `editor.css`).
-            color: block.color.filter(|color| !color.is_background()).and_then(note_color_of),
-            background: block.color.filter(|color| color.is_background()).and_then(note_color_of),
+            color: block
+                .color
+                .filter(|color| !color.is_background())
+                .and_then(note_color_of),
+            background: block
+                .color
+                .filter(|color| color.is_background())
+                .and_then(note_color_of),
             list_number: input.list_number,
             heading_anchor: block
                 .heading_anchor
@@ -1260,11 +1293,8 @@ pub fn layout_document(
             }
             BlockType::Image => {
                 let image = block.image.clone().unwrap_or_default();
-                let (box_width, box_height) = image_box(
-                    &image,
-                    image_sizes.get(&image.src).copied(),
-                    text_width,
-                );
+                let (box_width, box_height) =
+                    image_box(&image, image_sizes.get(&image.src).copied(), text_width);
                 layout.image_data = Some(image.clone());
                 layout.image = Some(ImageLayout {
                     width: box_width,
@@ -1273,8 +1303,10 @@ pub fn layout_document(
                 // The figcaption is the alt text only when it is a real caption; a file-name seed
                 // (and a plain source) never becomes one, exactly like `isCaption` in the original.
                 let caption = super::image::caption_for(&image)
-                    .or_else(|| (!crate::ui::images::is_attachment_ref(&image.src))
-                        .then(|| image.src.clone()))
+                    .or_else(|| {
+                        (!crate::ui::images::is_attachment_ref(&image.src))
+                            .then(|| image.src.clone())
+                    })
                     .unwrap_or_default();
                 if !caption.is_empty() {
                     layout.caption = Some(shape_single_line(
@@ -1315,10 +1347,7 @@ pub fn layout_document(
             BlockType::Code => {
                 let text = input.inline.text();
                 let color = body_color;
-                let language = block
-                    .language
-                    .as_deref()
-                    .filter(|value| !value.is_empty());
+                let language = block.language.as_deref().filter(|value| !value.is_empty());
                 let key = make_key(
                     ShapeTag::Block,
                     &text,
@@ -1366,7 +1395,11 @@ pub fn layout_document(
             _ => {
                 match block.block_type {
                     BlockType::Toggle => {
-                        let glyph = if layout.collapsed { "\u{25b8}" } else { "\u{25be}" };
+                        let glyph = if layout.collapsed {
+                            "\u{25b8}"
+                        } else {
+                            "\u{25be}"
+                        };
                         layout.marker = Some(shape_single_line(
                             cache,
                             window,
@@ -1499,7 +1532,10 @@ pub fn layout_document(
                         italic: false,
                         strike: block.block_type == BlockType::Todo && layout.checked,
                         dim: block.block_type == BlockType::Todo && layout.checked,
-                        selection: input.selection.as_ref().map(|range| (range.start, range.end)),
+                        selection: input
+                            .selection
+                            .as_ref()
+                            .map(|range| (range.start, range.end)),
                         marked: input.marked.as_ref().map(|range| (range.start, range.end)),
                     };
                     // `[[wiki links]]` are literal text; decoration hides their brackets while the
@@ -1514,12 +1550,12 @@ pub fn layout_document(
                         .iter()
                         .map(|span| {
                             let caret_inside = input.caret.is_some_and(|cursor| {
-                                cursor.offset >= span.range.start
-                                    && cursor.offset <= span.range.end
+                                cursor.offset >= span.range.start && cursor.offset <= span.range.end
                             });
-                            let selection_overlaps = input.selection.as_ref().is_some_and(|range| {
-                                range.start < span.range.end && range.end > span.range.start
-                            });
+                            let selection_overlaps =
+                                input.selection.as_ref().is_some_and(|range| {
+                                    range.start < span.range.end && range.end > span.range.start
+                                });
                             caret_inside || selection_overlaps
                         })
                         .collect();
@@ -1531,12 +1567,9 @@ pub fn layout_document(
                             broken: is_broken(&span.target),
                         })
                         .collect();
-                    let decorated = decorate::decorate(
-                        &input.inline,
-                        &spans,
-                        &expanded,
-                        |span| is_broken(&span.target),
-                    );
+                    let decorated = decorate::decorate(&input.inline, &spans, &expanded, |span| {
+                        is_broken(&span.target)
+                    });
                     let (text, runs) = if decorated.is_decorated() {
                         decorated_runs(&decorated, options, &run_style)
                     } else {
@@ -1593,9 +1626,7 @@ pub fn layout_document(
                 let icon_height = px(styles::CALLOUT_ICON_LINE);
                 content_height.max(icon_height) + px(style.text_top + style.text_bottom)
             }
-            _ => {
-                content_height.max(px(style.line_height)) + px(style.text_top + style.text_bottom)
-            }
+            _ => content_height.max(px(style.line_height)) + px(style.text_top + style.text_bottom),
         };
         layout.height = height;
         cursor_y += height;
@@ -1626,8 +1657,14 @@ pub fn image_box(
     let (intrinsic_width, intrinsic_height) = match natural {
         Some(size) => (size.width as f32, size.height as f32),
         None => (
-            image.width.filter(|width| *width > 0.0).map_or(360.0, |width| width as f32),
-            image.height.filter(|height| *height > 0.0).map_or(180.0, |height| height as f32),
+            image
+                .width
+                .filter(|width| *width > 0.0)
+                .map_or(360.0, |width| width as f32),
+            image
+                .height
+                .filter(|height| *height > 0.0)
+                .map_or(180.0, |height| height as f32),
         ),
     };
     let desired_width = image
@@ -1640,8 +1677,11 @@ pub fn image_box(
     } else {
         2.0
     };
-    let desired_height = if image.width.is_none() && image.height.is_some_and(|height| height > 0.0) {
-        image.height.map_or(desired_width / aspect, |height| height as f32)
+    let desired_height = if image.width.is_none() && image.height.is_some_and(|height| height > 0.0)
+    {
+        image
+            .height
+            .map_or(desired_width / aspect, |height| height as f32)
     } else {
         desired_width / aspect
     };
@@ -1791,7 +1831,11 @@ fn layout_table(
         })
         .collect();
 
-    let mut shape_cell = |html: &str, wrap: Option<Pixels>, flags: u32, weight: FontWeight| -> Option<Rc<ShapedBlock>> {
+    let mut shape_cell = |html: &str,
+                          wrap: Option<Pixels>,
+                          flags: u32,
+                          weight: FontWeight|
+     -> Option<Rc<ShapedBlock>> {
         let inline = InlineDoc::parse(html);
         if inline.is_empty() {
             return None;
@@ -1825,7 +1869,15 @@ fn layout_table(
             body_color,
         );
         Some(shape_cached(
-            cache, window, key, text, runs, font_size, line_height, wrap, None,
+            cache,
+            window,
+            key,
+            text,
+            runs,
+            font_size,
+            line_height,
+            wrap,
+            None,
         ))
     };
 
@@ -1834,7 +1886,11 @@ fn layout_table(
     for (row_index, row) in rows_data.iter().enumerate() {
         for (column, cell) in row.iter().enumerate() {
             let header = (header_row && row_index == 0) || (header_column && column == 0);
-            let weight = if header { FontWeight(500.0) } else { FontWeight::NORMAL };
+            let weight = if header {
+                FontWeight(500.0)
+            } else {
+                FontWeight::NORMAL
+            };
             if let Some(shaped) = shape_cell(cell, None, 100 + column as u32, weight) {
                 if column < natural.len() {
                     natural[column] =
@@ -1863,17 +1919,19 @@ fn layout_table(
         let mut row_height = px(styles::CELL_PAD_Y * 2.0 + f32::from(line_height));
         for column in 0..columns {
             let html = row.get(column).map(String::as_str).unwrap_or("");
-            let wrap = Some(px(
-                (f32::from(
-                    columns_widths
-                        .get(column)
-                        .copied()
-                        .unwrap_or(px(styles::CELL_MIN_WIDTH)),
-                ) - styles::CELL_PAD_X * 2.0)
-                    .max(24.0),
-            ));
+            let wrap = Some(px((f32::from(
+                columns_widths
+                    .get(column)
+                    .copied()
+                    .unwrap_or(px(styles::CELL_MIN_WIDTH)),
+            ) - styles::CELL_PAD_X * 2.0)
+                .max(24.0)));
             let header = (header_row && row_index == 0) || (header_column && column == 0);
-            let weight = if header { FontWeight(500.0) } else { FontWeight::NORMAL };
+            let weight = if header {
+                FontWeight(500.0)
+            } else {
+                FontWeight::NORMAL
+            };
             let shaped = shape_cell(html, wrap, 200 + column as u32, weight);
             if let Some(shaped) = &shaped {
                 row_height = row_height.max(shaped.height + px(styles::CELL_PAD_Y * 2.0));
@@ -1905,7 +1963,7 @@ fn layout_table(
 mod tests {
     use super::*;
     use crate::ui::images::ImageSize;
-use crate::ui::syntax;
+    use crate::ui::syntax;
 
     fn options() -> BlockEditorOptions {
         BlockEditorOptions::default()
@@ -1928,7 +1986,10 @@ use crate::ui::syntax;
         let doc = InlineDoc::parse(text);
         let spans = decorate::wiki_spans(&doc.text());
         let decorated = decorate::decorate(&doc, &spans, expanded, |span| {
-            let index = spans.iter().position(|candidate| candidate == span).unwrap_or(0);
+            let index = spans
+                .iter()
+                .position(|candidate| candidate == span)
+                .unwrap_or(0);
             broken.get(index).copied().unwrap_or(false)
         });
         decorated

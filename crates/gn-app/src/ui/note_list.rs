@@ -3,7 +3,9 @@
 //!
 //! Ported from `NoteList.css` / `NoteList.tsx`.
 
-use gpui::{Context, IntoElement, SharedString, TextRun, Window, div, prelude::*, px, uniform_list};
+use gpui::{
+    Context, IntoElement, SharedString, TextRun, Window, div, prelude::*, px, uniform_list,
+};
 
 use crate::app::{GravityNotes, format};
 use crate::theme::{self as tokens, Theme};
@@ -76,80 +78,70 @@ pub fn render(
         Some(crate::app::MenuKind::NoteRow(id)) => Some(id.clone()),
         _ => None,
     };
-    let list = uniform_list(
-        "note-list-rows",
-        notes.len(),
-        move |range, window, _cx| {
-            let mut rows = Vec::new();
-            for index in range {
-                let Some(note) = notes.get(index) else {
-                    continue;
-                };
-                let selected = open_id.as_deref() == Some(note.id.as_str());
-                let is_pinned = pinned_for_rows.contains(&note.id);
-                let icon = icons.get(&note.id).cloned();
-                let show_actions = hovered.as_deref() == Some(note.id.as_str())
-                    || menu_note.as_deref() == Some(note.id.as_str());
-                let row = row(
-                    &list_theme,
-                    window,
-                    note,
-                    selected,
-                    is_pinned,
-                    show_actions,
-                    show_folder,
-                    row_height,
-                    row_width,
-                    show_icons,
-                    icon.as_deref(),
-                    renaming_note.as_deref() == Some(note.id.as_str()),
-                    &rename_input,
-                );
-                let id = note.id.clone();
-                let entity = list_entity.clone();
-                let entity_for_menu = list_entity.clone();
-                let id_for_menu = note.id.clone();
-                rows.push(
-                    row.on_click(move |_, _window, cx| {
-                        entity.update(cx, |this, cx| this.open_note(id.clone(), cx));
-                    })
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        move |_, _window, cx| {
-                            entity_for_menu.update(cx, |this, cx| {
-                                this.open_menu(
-                                    crate::app::MenuKind::NoteRow(id_for_menu.clone()),
-                                    cx,
-                                );
-                            });
-                        },
-                    )
-                    .on_hover({
-                        let hover_entity = list_entity.clone();
-                        let hover_id = note.id.clone();
-                        move |hovered: &bool, _window, cx| {
-                            let hovered = *hovered;
-                            hover_entity.update(cx, |this, cx| {
-                                let changed = if hovered {
-                                    this.hovered_note = Some(hover_id.clone());
-                                    true
-                                } else if this.hovered_note.as_deref() == Some(hover_id.as_str()) {
-                                    this.hovered_note = None;
-                                    true
-                                } else {
-                                    false
-                                };
-                                if changed {
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    }),
-                );
-            }
-            rows
-        },
-    )
+    let list = uniform_list("note-list-rows", notes.len(), move |range, window, _cx| {
+        let mut rows = Vec::new();
+        for index in range {
+            let Some(note) = notes.get(index) else {
+                continue;
+            };
+            let selected = open_id.as_deref() == Some(note.id.as_str());
+            let is_pinned = pinned_for_rows.contains(&note.id);
+            let icon = icons.get(&note.id).cloned();
+            let show_actions = hovered.as_deref() == Some(note.id.as_str())
+                || menu_note.as_deref() == Some(note.id.as_str());
+            let row = row(
+                &list_theme,
+                window,
+                note,
+                selected,
+                is_pinned,
+                show_actions,
+                show_folder,
+                row_height,
+                row_width,
+                show_icons,
+                icon.as_deref(),
+                renaming_note.as_deref() == Some(note.id.as_str()),
+                &rename_input,
+            );
+            let id = note.id.clone();
+            let entity = list_entity.clone();
+            let entity_for_menu = list_entity.clone();
+            let id_for_menu = note.id.clone();
+            rows.push(
+                row.on_click(move |_, _window, cx| {
+                    entity.update(cx, |this, cx| this.open_note(id.clone(), cx));
+                })
+                .on_mouse_down(gpui::MouseButton::Right, move |_, _window, cx| {
+                    entity_for_menu.update(cx, |this, cx| {
+                        this.open_menu(crate::app::MenuKind::NoteRow(id_for_menu.clone()), cx);
+                    });
+                })
+                .on_hover({
+                    let hover_entity = list_entity.clone();
+                    let hover_id = note.id.clone();
+                    move |hovered: &bool, _window, cx| {
+                        let hovered = *hovered;
+                        hover_entity.update(cx, |this, cx| {
+                            let changed = if hovered {
+                                this.hovered_note = Some(hover_id.clone());
+                                true
+                            } else if this.hovered_note.as_deref() == Some(hover_id.as_str()) {
+                                this.hovered_note = None;
+                                true
+                            } else {
+                                false
+                            };
+                            if changed {
+                                cx.notify();
+                            }
+                        });
+                    }
+                }),
+            );
+        }
+        rows
+    })
     .flex_1()
     .h_full();
 
@@ -167,7 +159,11 @@ pub fn render(
         .font_family(tokens::UI_FONT)
         .child(toolbar)
         .when(empty, |this| {
-            this.child(empty_state(&theme, state.selected_folder.as_deref(), &state.search))
+            this.child(empty_state(
+                &theme,
+                state.selected_folder.as_deref(),
+                &state.search,
+            ))
         })
         .when(!empty, |this| this.child(list))
 }
@@ -279,13 +275,33 @@ fn row(
     // So fit the strings to the space we actually have, with a real "…" measured in the same font.
     let icon_slot = if show_icons { 32.0 + 10.0 } else { 0.0 };
     let inner = (row_width - 16.0 - 12.0 - icon_slot).max(0.0);
-    let date_width = measure_text(window, &date, tokens::UI_FONT, tokens::FS_TIME, gpui::FontWeight::NORMAL);
+    let date_width = measure_text(
+        window,
+        &date,
+        tokens::UI_FONT,
+        tokens::FS_TIME,
+        gpui::FontWeight::NORMAL,
+    );
     let preview_max = (inner - date_width - 8.0).max(12.0);
-    let preview = fit_text(window, &preview, tokens::UI_FONT, tokens::FS_PREVIEW, gpui::FontWeight::NORMAL, preview_max);
+    let preview = fit_text(
+        window,
+        &preview,
+        tokens::UI_FONT,
+        tokens::FS_PREVIEW,
+        gpui::FontWeight::NORMAL,
+        preview_max,
+    );
     let pin_slot = if pinned { 12.0 + 6.0 } else { 0.0 };
     let dots_slot = 16.0 + 6.0;
     let title_max = (inner - pin_slot - dots_slot).max(12.0);
-    let title = fit_text(window, &note.title, tokens::UI_FONT, tokens::FS_UI, gpui::FontWeight(560.0), title_max);
+    let title = fit_text(
+        window,
+        &note.title,
+        tokens::UI_FONT,
+        tokens::FS_UI,
+        gpui::FontWeight(560.0),
+        title_max,
+    );
     let folder_text = fit_text(
         window,
         &gn_core::note_text::format_crumb(&folder),
@@ -308,9 +324,7 @@ fn row(
                 .items_center()
                 .gap(px(6.0))
                 .min_w_0()
-                .when(pinned, |this| {
-                    this.child(glyph("pin", 12.0, t.accent))
-                })
+                .when(pinned, |this| this.child(glyph("pin", 12.0, t.accent)))
                 .child(if renaming {
                     div()
                         .flex_1()
@@ -390,7 +404,9 @@ fn row(
     }
 
     div()
-        .id(gpui::ElementId::Name(format!("note-row:{}", note.id).into()))
+        .id(gpui::ElementId::Name(
+            format!("note-row:{}", note.id).into(),
+        ))
         .flex()
         .w(px(row_width))
         .items_center()
@@ -405,7 +421,13 @@ fn row(
         .hover({
             let hover = t.bg_hover;
             let accent = t.accent_soft;
-            move |this| if selected { this.bg(accent) } else { this.bg(hover) }
+            move |this| {
+                if selected {
+                    this.bg(accent)
+                } else {
+                    this.bg(hover)
+                }
+            }
         })
         .when(show_icons, |this| {
             this.child(crate::ui::panels::icon_tile_with(&t, icon))
@@ -413,16 +435,15 @@ fn row(
         .child(text)
 }
 
-fn empty_state(
-    theme: &Theme,
-    folder: Option<&str>,
-    search: &str,
-) -> impl IntoElement {
+fn empty_state(theme: &Theme, folder: Option<&str>, search: &str) -> impl IntoElement {
     let t = theme.clone();
     let line = if !search.is_empty() {
         "No notes match your search".to_string()
     } else if let Some(folder) = folder {
-        format!("No notes in \u{201c}{}\u{201d}", gn_core::note_text::basename(folder))
+        format!(
+            "No notes in \u{201c}{}\u{201d}",
+            gn_core::note_text::basename(folder)
+        )
     } else {
         "No notes yet".to_string()
     };
@@ -457,7 +478,6 @@ fn empty_state(
         )
 }
 
-
 /// Shape one line of text and return its width — the measuring half of the manual ellipsis.
 fn measure_text(
     window: &mut Window,
@@ -479,9 +499,12 @@ fn measure_text(
         underline: None,
         strikethrough: None,
     };
-    let line = window
-        .text_system()
-        .shape_line(SharedString::from(text.to_string()), px(size), &[run], None);
+    let line = window.text_system().shape_line(
+        SharedString::from(text.to_string()),
+        px(size),
+        &[run],
+        None,
+    );
     f32::from(line.width)
 }
 

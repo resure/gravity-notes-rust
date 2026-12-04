@@ -37,5 +37,3 @@ actions!(
         MinimizeWindow,
     ]
 );
-
-

@@ -178,8 +178,14 @@ mod tests {
     #[test]
     fn tab_walks_the_grid_and_stops_at_the_end() {
         let shape = shape(&table());
-        assert_eq!(shape.next(CellPos { row: 0, column: 0 }), Some(CellPos { row: 0, column: 1 }));
-        assert_eq!(shape.next(CellPos { row: 0, column: 2 }), Some(CellPos { row: 1, column: 0 }));
+        assert_eq!(
+            shape.next(CellPos { row: 0, column: 0 }),
+            Some(CellPos { row: 0, column: 1 })
+        );
+        assert_eq!(
+            shape.next(CellPos { row: 0, column: 2 }),
+            Some(CellPos { row: 1, column: 0 })
+        );
         // The last linear cell has no next one: Tab at the end appends a row instead.
         assert_eq!(shape.next(CellPos { row: 1, column: 2 }), None);
     }
@@ -202,7 +208,10 @@ mod tests {
             Some(CellPos { row: 1, column: 2 })
         );
         assert_eq!(shape.below(CellPos { row: 1, column: 0 }), None);
-        assert_eq!(shape.above(CellPos { row: 1, column: 0 }), Some(CellPos { row: 0, column: 0 }));
+        assert_eq!(
+            shape.above(CellPos { row: 1, column: 0 }),
+            Some(CellPos { row: 0, column: 0 })
+        );
         assert_eq!(shape.above(CellPos { row: 0, column: 0 }), None);
     }
 
@@ -230,7 +239,10 @@ mod tests {
         let next = insert_column_at(&table(), 1);
         assert_eq!(next.cells[0], vec!["a", "<b>b</b>", "", "c"]);
         assert_eq!(next.cells[1], vec!["d", "e", ""]);
-        assert_eq!(next.align, Some(vec![Some(ColumnAlign::Center), None, None, None]));
+        assert_eq!(
+            next.align,
+            Some(vec![Some(ColumnAlign::Center), None, None, None])
+        );
         assert_eq!(next.widths, Some(vec![3, 4, 0, 5]));
         assert_eq!(next.pad, Some(1));
     }

@@ -168,7 +168,10 @@ pub fn metadata_to_json(meta: &NotesMetadata) -> Value {
     );
     obj.insert(
         "active".into(),
-        meta.active.clone().map(Value::String).unwrap_or(Value::Null),
+        meta.active
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Null),
     );
     obj.insert(
         "trashed".into(),
@@ -206,11 +209,7 @@ pub fn with_active(meta: &NotesMetadata, id: Option<&str>) -> NotesMetadata {
     }
 }
 
-pub fn with_created_stamp(
-    meta: &NotesMetadata,
-    id: &str,
-    created: Timestamp,
-) -> NotesMetadata {
+pub fn with_created_stamp(meta: &NotesMetadata, id: &str, created: Timestamp) -> NotesMetadata {
     if meta.created.contains_key(id) {
         return meta.clone();
     }
@@ -242,7 +241,10 @@ pub fn with_note_appearance(
             .editor_font
             .clone()
             .filter(|value| !value.is_empty()),
-        text_width: appearance.text_width.clone().filter(|value| !value.is_empty()),
+        text_width: appearance
+            .text_width
+            .clone()
+            .filter(|value| !value.is_empty()),
     };
     let mut next = meta.clone();
     if entry.is_empty() {
@@ -273,7 +275,10 @@ pub fn with_trashed_appearance(
             .editor_font
             .clone()
             .filter(|value| !value.is_empty()),
-        text_width: appearance.text_width.clone().filter(|value| !value.is_empty()),
+        text_width: appearance
+            .text_width
+            .clone()
+            .filter(|value| !value.is_empty()),
     };
     if entry.is_empty() {
         return meta.clone();
@@ -308,11 +313,7 @@ pub fn with_renamed(meta: &NotesMetadata, old_id: &str, new_id: &str) -> NotesMe
     next
 }
 
-fn move_key<T: Clone>(
-    map: &mut std::collections::BTreeMap<String, T>,
-    old_id: &str,
-    new_id: &str,
-) {
+fn move_key<T: Clone>(map: &mut std::collections::BTreeMap<String, T>, old_id: &str, new_id: &str) {
     if let Some(value) = map.remove(old_id) {
         map.insert(new_id.to_string(), value);
     }
@@ -405,22 +406,20 @@ pub fn reconcile(meta: &NotesMetadata, live_ids: &[String], recursive: bool) -> 
 
 /// Pure ordering: pinned notes first, each group sorted by the active sort.
 pub fn order_notes(notes: Vec<NoteMeta>, meta: &NotesMetadata) -> Vec<NoteMeta> {
-    let pinned: std::collections::HashSet<&str> =
-        meta.pinned.iter().map(String::as_str).collect();
+    let pinned: std::collections::HashSet<&str> = meta.pinned.iter().map(String::as_str).collect();
     let created = meta.created.clone();
     let sort = meta.sort;
     let by_sort = |a: &NoteMeta, b: &NoteMeta| -> std::cmp::Ordering {
         match sort {
             SortMode::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
             SortMode::TitleDesc => b.title.to_lowercase().cmp(&a.title.to_lowercase()),
-            SortMode::Created => {
-                created_of(b, &created).cmp(&created_of(a, &created))
-            }
+            SortMode::Created => created_of(b, &created).cmp(&created_of(a, &created)),
             SortMode::Updated => (b.updated_at.unwrap_or(0)).cmp(&(a.updated_at.unwrap_or(0))),
         }
     };
-    let (mut pins, mut rest): (Vec<_>, Vec<_>) =
-        notes.into_iter().partition(|note| pinned.contains(note.id.as_str()));
+    let (mut pins, mut rest): (Vec<_>, Vec<_>) = notes
+        .into_iter()
+        .partition(|note| pinned.contains(note.id.as_str()));
     pins.sort_by(by_sort);
     rest.sort_by(by_sort);
     pins.extend(rest);
@@ -445,7 +444,13 @@ mod tests {
 
     #[test]
     fn tolerant_parse_of_junk() {
-        for raw in [json!(null), json!(42), json!("x"), json!([]), json!({"version": 0})] {
+        for raw in [
+            json!(null),
+            json!(42),
+            json!("x"),
+            json!([]),
+            json!({"version": 0}),
+        ] {
             assert_eq!(parse_metadata(&raw), NotesMetadata::default());
         }
     }
@@ -473,7 +478,9 @@ mod tests {
         assert!(!meta.created.contains_key("bad"));
         assert_eq!(meta.icons.get("A.md").map(String::as_str), Some("Star"));
         assert_eq!(
-            meta.appearances.get("A.md").and_then(|a| a.editor_font.clone()),
+            meta.appearances
+                .get("A.md")
+                .and_then(|a| a.editor_font.clone()),
             Some("serif".to_string())
         );
         assert_eq!(meta.active.as_deref(), Some("A.md"));
@@ -533,9 +540,24 @@ mod tests {
         let mut meta = NotesMetadata::default();
         meta.pinned = vec!["B.md".into()];
         let notes = vec![
-            NoteMeta { id: "A.md".into(), title: "A".into(), updated_at: Some(3), preview: None },
-            NoteMeta { id: "B.md".into(), title: "B".into(), updated_at: Some(1), preview: None },
-            NoteMeta { id: "C.md".into(), title: "C".into(), updated_at: Some(5), preview: None },
+            NoteMeta {
+                id: "A.md".into(),
+                title: "A".into(),
+                updated_at: Some(3),
+                preview: None,
+            },
+            NoteMeta {
+                id: "B.md".into(),
+                title: "B".into(),
+                updated_at: Some(1),
+                preview: None,
+            },
+            NoteMeta {
+                id: "C.md".into(),
+                title: "C".into(),
+                updated_at: Some(5),
+                preview: None,
+            },
         ];
         let ordered = order_notes(notes, &meta);
         assert_eq!(ordered[0].id, "B.md");

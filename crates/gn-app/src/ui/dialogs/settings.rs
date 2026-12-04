@@ -196,7 +196,10 @@ pub fn render(
                     Accent::ALL
                         .iter()
                         .map(|accent| {
-                            Segment::dotted(accent_label(*accent), gpui::Hsla::from(accent.swatch()))
+                            Segment::dotted(
+                                accent_label(*accent),
+                                gpui::Hsla::from(accent.swatch()),
+                            )
                         })
                         .collect(),
                     accent_index,
@@ -216,8 +219,7 @@ pub fn render(
     );
 
     // ── This workspace ──────────────────────────────────────────────────────────────────────
-    let workspace_section =
-        workspace_section(&theme, &state.ui, &active_label, &app);
+    let workspace_section = workspace_section(&theme, &state.ui, &active_label, &app);
 
     let body = div()
         .flex()
@@ -238,9 +240,11 @@ pub fn render(
 /// Default (inherit) + the three accent swatches, for the per-workspace override row.
 fn accent_segments() -> Vec<Segment> {
     let mut segments = vec![Segment::new("Default")];
-    segments.extend(Accent::ALL.iter().map(|accent| {
-        Segment::dotted(accent_label(*accent), gpui::Hsla::from(accent.swatch()))
-    }));
+    segments.extend(
+        Accent::ALL.iter().map(|accent| {
+            Segment::dotted(accent_label(*accent), gpui::Hsla::from(accent.swatch()))
+        }),
+    );
     segments
 }
 
@@ -310,13 +314,10 @@ fn new_files_section(
     .child(glyph("chevron-down", 12.0, theme.text_3))
     .on_click(toggle);
 
-    let mut content = div()
-        .flex()
-        .flex_col()
-        .child(chrome::setting_row(
-            chrome::label_with_tag(theme, "Folder", None),
-            div().w(px(220.0)).child(button),
-        ));
+    let mut content = div().flex().flex_col().child(chrome::setting_row(
+        chrome::label_with_tag(theme, "Folder", None),
+        div().w(px(220.0)).child(button),
+    ));
     if picker_open {
         content = content.child(folder_picker(theme, state, &app));
     }
@@ -537,7 +538,11 @@ fn workspace_section(
     };
 
     let mut font_segments = vec![Segment::new("Default")];
-    font_segments.extend(EditorFont::ALL.iter().map(|font| Segment::new(font.label())));
+    font_segments.extend(
+        EditorFont::ALL
+            .iter()
+            .map(|font| Segment::new(font.label())),
+    );
     let mut width_options = vec![Segment::new("Default")];
     width_options.extend(width_segments());
     let mode_segments = vec![
@@ -617,7 +622,10 @@ mod tests {
 
     #[test]
     fn width_options_use_the_original_order_and_labels() {
-        let labels: Vec<String> = WIDTH_ORDER.iter().map(|width| width_label(*width)).collect();
+        let labels: Vec<String> = WIDTH_ORDER
+            .iter()
+            .map(|width| width_label(*width))
+            .collect();
         assert_eq!(labels, vec!["Narrow", "Normal", "Wide", "No limit"]);
         assert_eq!(
             width_segments()

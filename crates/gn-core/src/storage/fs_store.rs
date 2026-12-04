@@ -30,17 +30,17 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
-use crate::metadata::{metadata_to_json, parse_metadata, METADATA_FILENAME};
+use crate::metadata::{METADATA_FILENAME, metadata_to_json, parse_metadata};
 use crate::note_text::{
+    ATTACHMENTS_DIR, FOLDER_MARKER, RENAME_TMP_SUFFIX, SKIP_DIR_NAMES, TRASH_DIR, WRITE_TMP_SUFFIX,
     basename, dirname, is_editable_file_name, is_markdown_file, is_reserved_segment, join_path,
     preview_for_file, read_note_content, renamed_file_name, sanitize_dir, sanitize_segment,
     sanitize_title, split_ext, title_from_file_name, unique_attachment_name, unique_name,
-    write_note_content, ATTACHMENTS_DIR, FOLDER_MARKER, RENAME_TMP_SUFFIX, SKIP_DIR_NAMES,
-    TRASH_DIR, WRITE_TMP_SUFFIX,
+    write_note_content,
 };
 use crate::types::{
-    AttachmentData, AttachmentMeta, Note, NoteCreateOptions, NoteMeta, NotesMetadata,
-    OtherFile, StoreSnapshot, Timestamp, TrashedNote,
+    AttachmentData, AttachmentMeta, Note, NoteCreateOptions, NoteMeta, NotesMetadata, OtherFile,
+    StoreSnapshot, Timestamp, TrashedNote,
 };
 
 use super::{NoteStore, StoreError, StoreResult};
@@ -89,7 +89,11 @@ fn decode_plain_text(bytes: &[u8], truncated: bool) -> Option<String> {
 }
 
 /// Read a note body through `reader`. `full=false` reads only the preview head.
-fn read_plain_text(mut reader: impl Read, file_size: u64, full: bool) -> std::io::Result<Option<String>> {
+fn read_plain_text(
+    mut reader: impl Read,
+    file_size: u64,
+    full: bool,
+) -> std::io::Result<Option<String>> {
     let mut bytes = Vec::new();
     reader
         .by_ref()
@@ -355,7 +359,9 @@ impl FileSystemNoteStore {
             _ => StoreError::Io(error),
         })?;
         if !root.is_dir() {
-            return Err(StoreError::MissingFolder(root.to_string_lossy().into_owned()));
+            return Err(StoreError::MissingFolder(
+                root.to_string_lossy().into_owned(),
+            ));
         }
         Ok(Self { root })
     }
@@ -372,18 +378,26 @@ impl FileSystemNoteStore {
     fn resolve_within(&self, name: &str) -> StoreResult<PathBuf> {
         let rel = Path::new(name);
         if rel.is_absolute() {
-            return Err(StoreError::Invalid(format!("invalid note path: \"{name}\"")));
+            return Err(StoreError::Invalid(format!(
+                "invalid note path: \"{name}\""
+            )));
         }
         let mut out = self.root.clone();
         for component in rel.components() {
             match component {
                 Component::Normal(segment) => out.push(segment),
                 Component::CurDir => {}
-                _ => return Err(StoreError::Invalid(format!("invalid note path: \"{name}\""))),
+                _ => {
+                    return Err(StoreError::Invalid(format!(
+                        "invalid note path: \"{name}\""
+                    )));
+                }
             }
         }
         if !out.starts_with(&self.root) {
-            return Err(StoreError::Invalid(format!("invalid note path: \"{name}\"")));
+            return Err(StoreError::Invalid(format!(
+                "invalid note path: \"{name}\""
+            )));
         }
         self.confine_to_root(&out, name)?;
         Ok(out)
@@ -398,13 +412,17 @@ impl FileSystemNoteStore {
                     return if real.starts_with(&self.root) {
                         Ok(())
                     } else {
-                        Err(StoreError::Invalid(format!("invalid note path: \"{name}\"")))
+                        Err(StoreError::Invalid(format!(
+                            "invalid note path: \"{name}\""
+                        )))
                     };
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => match probe.parent() {
-                    Some(parent) => probe = parent,
-                    None => return Ok(()),
-                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    match probe.parent() {
+                        Some(parent) => probe = parent,
+                        None => return Ok(()),
+                    }
+                }
                 Err(error) => return Err(StoreError::Io(error)),
             }
         }
@@ -439,22 +457,14 @@ impl NoteStore for FileSystemNoteStore {
     fn list(&self) -> StoreResult<Vec<NoteMeta>> {
         let walk = self.walk(false)?;
         let mut notes: Vec<NoteMeta> = walk.notes.iter().map(meta_from_found).collect();
-        notes.sort_by(|a, b| {
-            b.updated_at
-                .unwrap_or(0)
-                .cmp(&a.updated_at.unwrap_or(0))
-        });
+        notes.sort_by(|a, b| b.updated_at.unwrap_or(0).cmp(&a.updated_at.unwrap_or(0)));
         Ok(notes)
     }
 
     fn snapshot(&self) -> StoreResult<StoreSnapshot> {
         let walk = self.walk(false)?;
         let mut notes: Vec<NoteMeta> = walk.notes.iter().map(meta_from_found).collect();
-        notes.sort_by(|a, b| {
-            b.updated_at
-                .unwrap_or(0)
-                .cmp(&a.updated_at.unwrap_or(0))
-        });
+        notes.sort_by(|a, b| b.updated_at.unwrap_or(0).cmp(&a.updated_at.unwrap_or(0)));
         let mut folders = walk.folders;
         folders.sort();
         let mut files: Vec<OtherFile> = walk
@@ -539,7 +549,7 @@ impl NoteStore for FileSystemNoteStore {
         let meta = match fs::metadata(&path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(StoreError::NotFound { id: id.to_string() })
+                return Err(StoreError::NotFound { id: id.to_string() });
             }
             Err(error) => return Err(error.into()),
         };
@@ -573,8 +583,12 @@ impl NoteStore for FileSystemNoteStore {
         if options.require_existing_folder && !parent_abs.is_dir() {
             return Err(StoreError::MissingFolder(folder));
         }
-        let leaf = unique_name(&sanitize_title(title), |name| self.exists_in(&folder, name), extension)
-            .map_err(StoreError::Invalid)?;
+        let leaf = unique_name(
+            &sanitize_title(title),
+            |name| self.exists_in(&folder, name),
+            extension,
+        )
+        .map_err(StoreError::Invalid)?;
         let id = join_path(&folder, &leaf);
         let target = self.resolve_within(&id)?;
         // Re-check after the collision probe: the folder may have vanished in between (or be an
@@ -593,9 +607,9 @@ impl NoteStore for FileSystemNoteStore {
             write_atomic(&target, body.as_bytes())
         } else {
             match target.parent() {
-                Some(parent) => fs::create_dir_all(parent).and_then(|()| {
-                    write_atomic(&target, body.as_bytes())
-                }),
+                Some(parent) => {
+                    fs::create_dir_all(parent).and_then(|()| write_atomic(&target, body.as_bytes()))
+                }
                 None => write_atomic(&target, body.as_bytes()),
             }
         };
@@ -752,7 +766,7 @@ impl NoteStore for FileSystemNoteStore {
         match fs::remove_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(StoreError::NotFound { id: id.to_string() })
+                return Err(StoreError::NotFound { id: id.to_string() });
             }
             Err(error) => return Err(error.into()),
         }
@@ -809,11 +823,7 @@ impl NoteStore for FileSystemNoteStore {
                 preview: None,
             });
         }
-        out.sort_by(|a, b| {
-            b.updated_at
-                .unwrap_or(0)
-                .cmp(&a.updated_at.unwrap_or(0))
-        });
+        out.sort_by(|a, b| b.updated_at.unwrap_or(0).cmp(&a.updated_at.unwrap_or(0)));
         Ok(out)
     }
 
@@ -883,9 +893,11 @@ impl NoteStore for FileSystemNoteStore {
         let target = self.resolve_within(reference)?;
         match fs::read(&target) {
             Ok(bytes) => Ok(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(StoreError::NotFound {
-                id: reference.to_string(),
-            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(StoreError::NotFound {
+                    id: reference.to_string(),
+                })
+            }
             Err(error) => Err(error.into()),
         }
     }
@@ -962,7 +974,7 @@ impl NoteStore for FileSystemNoteStore {
             Ok(_) => {
                 return Err(StoreError::Invalid(
                     "Cannot delete a folder through a symbolic link or file.".to_string(),
-                ))
+                ));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
@@ -976,8 +988,8 @@ impl NoteStore for FileSystemNoteStore {
         for entry in entries {
             let entry = entry?;
             let name = entry.file_name();
-            let is_housekeeping = entry.file_type()?.is_file()
-                && (name == FOLDER_MARKER || name == ".DS_Store");
+            let is_housekeeping =
+                entry.file_type()?.is_file() && (name == FOLDER_MARKER || name == ".DS_Store");
             if is_housekeeping {
                 cleanup.push(name);
             } else {
@@ -1177,7 +1189,7 @@ impl FileSystemNoteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::note_text::{canonical_body, MD_EXT};
+    use crate::note_text::{MD_EXT, canonical_body};
     use crate::types::{NoteAppearanceOverride, SortMode, TrashEntry};
     use std::collections::BTreeMap;
     use std::time::Duration;
@@ -1330,7 +1342,10 @@ mod tests {
         );
 
         let notes = fixture.store.list().expect("list");
-        let real = notes.iter().find(|note| note.id == "Real.md").expect("Real");
+        let real = notes
+            .iter()
+            .find(|note| note.id == "Real.md")
+            .expect("Real");
         assert_eq!(real.title, "Real");
         assert_eq!(real.updated_at, Some(fixture.mtime("Real.md")));
         assert_eq!(real.preview.as_deref(), Some("real"));
@@ -1422,7 +1437,10 @@ mod tests {
         assert_ne!(disk, baseline);
 
         match fixture.store.save("Doc.md", "mine", baseline) {
-            Err(StoreError::Conflict { id, disk_updated_at }) => {
+            Err(StoreError::Conflict {
+                id,
+                disk_updated_at,
+            }) => {
                 assert_eq!(id, "Doc.md");
                 assert_eq!(disk_updated_at, disk);
             }
@@ -1451,8 +1469,14 @@ mod tests {
     #[test]
     fn rename_handles_collisions_noops_text_extensions_and_case_only() {
         let fixture = Fixture::new();
-        fixture.store.create("A", "", MD_EXT, &Default::default()).unwrap();
-        fixture.store.create("B", "", MD_EXT, &Default::default()).unwrap();
+        fixture
+            .store
+            .create("A", "", MD_EXT, &Default::default())
+            .unwrap();
+        fixture
+            .store
+            .create("B", "", MD_EXT, &Default::default())
+            .unwrap();
 
         assert!(matches!(
             fixture.store.rename("A.md", "B"),
@@ -1477,7 +1501,10 @@ mod tests {
             .store
             .create("plain", "", ".txt", &Default::default())
             .unwrap();
-        let text = fixture.store.rename("plain.txt", "renamed").expect("rename txt");
+        let text = fixture
+            .store
+            .rename("plain.txt", "renamed")
+            .expect("rename txt");
         assert_eq!(text.id, "renamed.txt");
         assert!(matches!(
             fixture.store.rename("renamed.txt", "data.csv"),
@@ -1494,7 +1521,10 @@ mod tests {
             .store
             .create("note", "", MD_EXT, &Default::default())
             .unwrap();
-        let case = fixture.store.rename("note.md", "Note").expect("case rename");
+        let case = fixture
+            .store
+            .rename("note.md", "Note")
+            .expect("case rename");
         assert_eq!(case.id, "Note.md");
         let listed = fixture.note_ids();
         assert!(listed.contains(&"Note.md".to_string()), "{listed:?}");
@@ -1502,7 +1532,13 @@ mod tests {
         assert!(!fixture.exists("Note.md.rename-tmp"));
         let names: Vec<String> = std::fs::read_dir(&fixture.root)
             .expect("read root")
-            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect();
         assert!(names.contains(&"Note.md".to_string()), "{names:?}");
         assert!(
@@ -1510,7 +1546,6 @@ mod tests {
             "the on-disk display case must actually change: {names:?}"
         );
     }
-
 
     #[test]
     fn list_trashed_enriches_from_the_metadata_registry() {
@@ -1554,8 +1589,14 @@ mod tests {
     #[test]
     fn move_note_between_folders_collision_and_prune() {
         let fixture = Fixture::new();
-        fixture.store.create("Note", "Inbox", MD_EXT, &Default::default()).unwrap();
-        fixture.store.create("Note", "Archive", MD_EXT, &Default::default()).unwrap();
+        fixture
+            .store
+            .create("Note", "Inbox", MD_EXT, &Default::default())
+            .unwrap();
+        fixture
+            .store
+            .create("Note", "Archive", MD_EXT, &Default::default())
+            .unwrap();
 
         assert!(matches!(
             fixture.store.move_note("Inbox/Note.md", "Archive"),
@@ -1582,7 +1623,10 @@ mod tests {
         assert_eq!(noop.id, "Work/Note.md");
         assert_eq!(noop.updated_at, Some(fixture.mtime("Work/Note.md")));
 
-        let back = fixture.store.move_note("Work/Note.md", "").expect("move root");
+        let back = fixture
+            .store
+            .move_note("Work/Note.md", "")
+            .expect("move root");
         assert_eq!(back.id, "Note.md");
         assert!(!fixture.folder_paths().contains(&"Work".to_string()));
         assert!(matches!(
@@ -1622,14 +1666,29 @@ mod tests {
         assert!(!fixture.exists(".trash"));
 
         // Same-named notes from different folders uniquify inside `.trash/`.
-        fixture.store.create("Note", "A", MD_EXT, &Default::default()).unwrap();
-        fixture.store.create("Note", "B", MD_EXT, &Default::default()).unwrap();
+        fixture
+            .store
+            .create("Note", "A", MD_EXT, &Default::default())
+            .unwrap();
+        fixture
+            .store
+            .create("Note", "B", MD_EXT, &Default::default())
+            .unwrap();
         assert_eq!(fixture.store.trash("A/Note.md").unwrap(), ".trash/Note.md");
-        assert_eq!(fixture.store.trash("B/Note.md").unwrap(), ".trash/Note 2.md");
+        assert_eq!(
+            fixture.store.trash("B/Note.md").unwrap(),
+            ".trash/Note 2.md"
+        );
 
         // The original name is taken again at the root: restore resolves the collision.
-        fixture.store.create("Note", "", MD_EXT, &Default::default()).unwrap();
-        let restored = fixture.store.restore(".trash/Note.md", "").expect("restore");
+        fixture
+            .store
+            .create("Note", "", MD_EXT, &Default::default())
+            .unwrap();
+        let restored = fixture
+            .store
+            .restore(".trash/Note.md", "")
+            .expect("restore");
         assert_eq!(restored.id, "Note 2.md");
 
         // Purge one, empty the rest; both are tolerant of missing entries.
@@ -1643,7 +1702,10 @@ mod tests {
         assert_eq!(remaining, vec![".trash/Note 2.md".to_string()]);
         fixture.store.purge(".trash/Note 2.md").expect("purge");
         assert!(fixture.store.list_trash().unwrap().is_empty());
-        fixture.store.purge(".trash/Ghost.md").expect("purge missing");
+        fixture
+            .store
+            .purge(".trash/Ghost.md")
+            .expect("purge missing");
         assert!(fixture.store.empty_trash().is_ok());
         assert!(matches!(
             fixture.store.restore(".trash/Ghost.md", ""),
@@ -1655,17 +1717,26 @@ mod tests {
         ));
 
         // Empty a real trash directory in one go.
-        fixture.store.create("Doomed", "", MD_EXT, &Default::default()).unwrap();
+        fixture
+            .store
+            .create("Doomed", "", MD_EXT, &Default::default())
+            .unwrap();
         fixture.store.trash("Doomed.md").unwrap();
         fixture.store.empty_trash().unwrap();
         assert!(fixture.store.list_trash().unwrap().is_empty());
-        assert!(fixture.store.empty_trash().is_ok(), "missing trash is a no-op");
+        assert!(
+            fixture.store.empty_trash().is_ok(),
+            "missing trash is a no-op"
+        );
     }
 
     #[test]
     fn folder_create_reserved_names_and_housekeeping_only_removal() {
         let fixture = Fixture::new();
-        let archive = fixture.store.create_folder("", "Archive").expect("create folder");
+        let archive = fixture
+            .store
+            .create_folder("", "Archive")
+            .expect("create folder");
         assert_eq!(archive, "Archive");
         assert!(fixture.exists("Archive/.gnkeep"));
         assert_eq!(fixture.folder_paths(), vec!["Archive".to_string()]);
@@ -1700,7 +1771,10 @@ mod tests {
         // Housekeeping files are cleaned up; a real file blocks deletion and is preserved.
         fixture.store.create_folder("", "Temp").unwrap();
         fixture.write("Temp/.DS_Store", "finder metadata");
-        fixture.store.remove_folder("Temp").expect("remove housekeeping");
+        fixture
+            .store
+            .remove_folder("Temp")
+            .expect("remove housekeeping");
         assert!(!fixture.folder_paths().contains(&"Temp".to_string()));
 
         fixture.store.create_folder("", "Keep").unwrap();
@@ -1714,7 +1788,10 @@ mod tests {
             fixture.store.remove_folder(""),
             Err(StoreError::Invalid(_))
         ));
-        fixture.store.remove_folder("NeverExisted").expect("missing is a no-op");
+        fixture
+            .store
+            .remove_folder("NeverExisted")
+            .expect("missing is a no-op");
     }
 
     #[test]
@@ -1748,30 +1825,52 @@ mod tests {
             .create("Out", "Moved", MD_EXT, &Default::default())
             .unwrap();
         fixture.store.move_note("Moved/Out.md", "").expect("move");
-        assert_eq!(fixture.folder_paths(), vec!["Marked".to_string(), "Moved".to_string()]);
+        assert_eq!(
+            fixture.folder_paths(),
+            vec!["Marked".to_string(), "Moved".to_string()]
+        );
     }
 
     #[test]
     fn move_folder_rehomes_notes_and_rejects_bad_targets() {
         let fixture = Fixture::new();
-        fixture.store.create("A", "Work/Sub", MD_EXT, &Default::default()).unwrap();
-        fixture.store.create("B", "Work", MD_EXT, &Default::default()).unwrap();
+        fixture
+            .store
+            .create("A", "Work/Sub", MD_EXT, &Default::default())
+            .unwrap();
+        fixture
+            .store
+            .create("B", "Work", MD_EXT, &Default::default())
+            .unwrap();
         fixture.store.create_folder("Work", "Empty").unwrap();
 
-        fixture.store.move_folder("Work", "Archive").expect("move folder");
-        assert_eq!(
-            fixture.note_ids(),
-            vec!["Archive/B.md", "Archive/Sub/A.md"]
+        fixture
+            .store
+            .move_folder("Work", "Archive")
+            .expect("move folder");
+        assert_eq!(fixture.note_ids(), vec!["Archive/B.md", "Archive/Sub/A.md"]);
+        assert!(
+            fixture
+                .folder_paths()
+                .contains(&"Archive/Empty".to_string())
         );
-        assert!(fixture.folder_paths().contains(&"Archive/Empty".to_string()));
         assert!(!fixture.folder_paths().contains(&"Work".to_string()));
 
-        fixture.store.move_folder("Archive", "Renamed").expect("rename folder");
+        fixture
+            .store
+            .move_folder("Archive", "Renamed")
+            .expect("rename folder");
         assert!(fixture.note_ids().contains(&"Renamed/B.md".to_string()));
 
         // Collision onto an existing destination leaves the source intact.
-        fixture.store.create("X", "Source", MD_EXT, &Default::default()).unwrap();
-        fixture.store.create("Y", "Taken", MD_EXT, &Default::default()).unwrap();
+        fixture
+            .store
+            .create("X", "Source", MD_EXT, &Default::default())
+            .unwrap();
+        fixture
+            .store
+            .create("Y", "Taken", MD_EXT, &Default::default())
+            .unwrap();
         assert!(matches!(
             fixture.store.move_folder("Source", "Taken"),
             Err(StoreError::NameCollision { .. })
@@ -1779,8 +1878,14 @@ mod tests {
         assert!(fixture.store.stat("Source/X.md").unwrap().is_some());
 
         // Cannot nest a folder inside itself.
-        let error = fixture.store.move_folder("Source", "Source/Nested").unwrap_err();
-        assert!(error.to_string().to_lowercase().contains("itself"), "{error}");
+        let error = fixture
+            .store
+            .move_folder("Source", "Source/Nested")
+            .unwrap_err();
+        assert!(
+            error.to_string().to_lowercase().contains("itself"),
+            "{error}"
+        );
 
         // A reserved destination leaf is rejected.
         assert!(matches!(
@@ -1794,7 +1899,10 @@ mod tests {
             Err(StoreError::NotFound { .. })
         ));
         // Moving a folder onto itself is a no-op.
-        fixture.store.move_folder("Source", "Source").expect("no-op");
+        fixture
+            .store
+            .move_folder("Source", "Source")
+            .expect("no-op");
     }
 
     #[test]
@@ -1845,9 +1953,7 @@ mod tests {
         assert_eq!(create(&fixture.store, "a/b:c?").id, "a b c.md");
         assert_eq!(create(&fixture.store, "").id, "Untitled.md");
         assert!(matches!(
-            fixture
-                .store
-                .create("x", "", ".csv", &Default::default()),
+            fixture.store.create("x", "", ".csv", &Default::default()),
             Err(StoreError::Invalid(_))
         ));
     }
@@ -1870,7 +1976,10 @@ mod tests {
         assert!(!fixture.folder_paths().contains(&"Work".to_string()));
 
         // By default the parent is created.
-        fixture.store.create("Roadmap", "Work", MD_EXT, &Default::default()).unwrap();
+        fixture
+            .store
+            .create("Roadmap", "Work", MD_EXT, &Default::default())
+            .unwrap();
         assert!(fixture.exists("Work/Roadmap.md"));
 
         // An existing required parent works, with collision numbering.
@@ -2002,7 +2111,10 @@ mod tests {
             ])
             .expect("heads");
         assert_eq!(heads.len(), 4);
-        assert_eq!(heads[0].as_ref().map(|meta| meta.id.as_str()), Some("First.md"));
+        assert_eq!(
+            heads[0].as_ref().map(|meta| meta.id.as_str()),
+            Some("First.md")
+        );
         assert_eq!(
             heads[0].as_ref().and_then(|meta| meta.preview.clone()),
             Some("First hello world".to_string())
@@ -2037,7 +2149,10 @@ mod tests {
         fixture.write_bytes("binary", &[0x00, 0x01]);
         let error = fixture.store.get("binary").unwrap_err();
         assert!(error.to_string().contains("binary"), "{error}");
-        assert_eq!(fixture.store.heads(&["binary".to_string()]).unwrap(), vec![None]);
+        assert_eq!(
+            fixture.store.heads(&["binary".to_string()]).unwrap(),
+            vec![None]
+        );
 
         fixture.write("data.csv", "not a note");
         // Display-only files are readable through `get` (the TS backends allow it too).
@@ -2064,7 +2179,10 @@ mod tests {
             .expect("write attachment");
         assert_eq!(first, "Attachments/cat.png");
         assert_eq!(second, "Attachments/cat-2.png");
-        assert_eq!(fixture.store.read_attachment(&second).unwrap(), b"b".to_vec());
+        assert_eq!(
+            fixture.store.read_attachment(&second).unwrap(),
+            b"b".to_vec()
+        );
 
         // URL-unsafe attachment names are sanitized.
         let cleaned = fixture
@@ -2082,7 +2200,10 @@ mod tests {
             .write_attachment_at("Attachments/exact.png", b"v1")
             .expect("write exact");
         assert_eq!(
-            fixture.store.read_attachment("Attachments/exact.png").unwrap(),
+            fixture
+                .store
+                .read_attachment("Attachments/exact.png")
+                .unwrap(),
             b"v1".to_vec()
         );
         fixture
@@ -2090,7 +2211,10 @@ mod tests {
             .write_attachment_at("Attachments/exact.png", b"v2")
             .expect("overwrite exact");
         assert_eq!(
-            fixture.store.read_attachment("Attachments/exact.png").unwrap(),
+            fixture
+                .store
+                .read_attachment("Attachments/exact.png")
+                .unwrap(),
             b"v2".to_vec()
         );
 
@@ -2125,9 +2249,17 @@ mod tests {
             .store
             .remove_attachment("Attachments/Sub/cat.png")
             .expect("remove nested");
-        assert!(fixture.store.read_attachment("Attachments/Sub/cat.png").is_err());
+        assert!(
+            fixture
+                .store
+                .read_attachment("Attachments/Sub/cat.png")
+                .is_err()
+        );
         assert_eq!(
-            fixture.store.read_attachment("Attachments/cat.png").unwrap(),
+            fixture
+                .store
+                .read_attachment("Attachments/cat.png")
+                .unwrap(),
             b"root".to_vec()
         );
         // Removing a missing attachment is a no-op.

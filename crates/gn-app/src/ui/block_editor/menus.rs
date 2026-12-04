@@ -431,7 +431,8 @@ pub fn visible_indices(blocks: &[Block]) -> Vec<usize> {
 /// The block ids between two anchors (inclusive, either direction) — the original's
 /// `blockRangeIds`; empty when either id is gone (a stale anchor after an edit).
 pub fn range_ids(blocks: &[Block], anchor_id: &str, focus_id: &str) -> HashSet<String> {
-    let (Some(anchor), Some(focus)) = (index_of(blocks, anchor_id), index_of(blocks, focus_id)) else {
+    let (Some(anchor), Some(focus)) = (index_of(blocks, anchor_id), index_of(blocks, focus_id))
+    else {
         return HashSet::new();
     };
     let (start, end) = if anchor <= focus {
@@ -512,12 +513,7 @@ pub struct DropTarget {
 /// `findBlockDropTarget`: the insertion point nearest a pointer, with a bias towards landing after
 /// the block above when the pointer is in the gap between two blocks (the original's distance
 /// comparison — it is what makes dropping into a gap feel like it attaches to the line above).
-pub fn find_drop_target(
-    rects: &[BlockRect],
-    bounds: RectF,
-    x: f32,
-    y: f32,
-) -> Option<DropTarget> {
+pub fn find_drop_target(rects: &[BlockRect], bounds: RectF, x: f32, y: f32) -> Option<DropTarget> {
     if !bounds.contains(x, y) || rects.is_empty() {
         return None;
     }
@@ -609,11 +605,7 @@ pub const MENU_MAX_HEIGHT: f32 = 320.0;
 
 /// Place a menu under its caret line, flipping it above when it would run off the bottom and
 /// sliding it left when it would run off the right (`SlashMenu.tsx`'s `useLayoutEffect`).
-pub fn place_caret_menu(
-    anchor: MenuAnchor,
-    menu: (f32, f32),
-    viewport: Viewport,
-) -> (f32, f32) {
+pub fn place_caret_menu(anchor: MenuAnchor, menu: (f32, f32), viewport: Viewport) -> (f32, f32) {
     let (width, height) = menu;
     let mut top = anchor.bottom + CARET_MENU_GAP;
     if top + height > viewport.bottom - MENU_VIEWPORT_MARGIN {
@@ -678,7 +670,9 @@ pub const TOOLBAR_GAP: f32 = 8.0;
 /// The height of a colour palette section's swatch grid for `count` options.
 pub fn color_grid_height(count: usize) -> f32 {
     let rows = count.div_ceil(SWATCH_COLUMNS).max(1);
-    SWATCH_PAD_TOP + SWATCH_PAD_BOTTOM + rows as f32 * SWATCH_HEIGHT
+    SWATCH_PAD_TOP
+        + SWATCH_PAD_BOTTOM
+        + rows as f32 * SWATCH_HEIGHT
         + (rows.saturating_sub(1)) as f32 * SWATCH_GAP
 }
 
@@ -749,13 +743,43 @@ pub fn block_menu_rows(
 ) -> Vec<BlockMenuRow> {
     match page {
         BlockMenuPage::Main => vec![
-            item_row("Add block below", None, Some("PlusIcon"), BlockMenuAction::AddBelow, false),
+            item_row(
+                "Add block below",
+                None,
+                Some("PlusIcon"),
+                BlockMenuAction::AddBelow,
+                false,
+            ),
             BlockMenuRow::Separator,
-            item_row("Move up", Some("\u{2318}\u{2191}"), None, BlockMenuAction::MoveUp, false),
-            item_row("Move down", Some("\u{2318}\u{2193}"), None, BlockMenuAction::MoveDown, false),
+            item_row(
+                "Move up",
+                Some("\u{2318}\u{2191}"),
+                None,
+                BlockMenuAction::MoveUp,
+                false,
+            ),
+            item_row(
+                "Move down",
+                Some("\u{2318}\u{2193}"),
+                None,
+                BlockMenuAction::MoveDown,
+                false,
+            ),
             BlockMenuRow::Separator,
-            item_row("Duplicate", Some("\u{2318}D"), Some("DuplicateIcon"), BlockMenuAction::Duplicate, false),
-            item_row("Delete", Some("Del"), Some("TrashIcon"), BlockMenuAction::Delete, false),
+            item_row(
+                "Duplicate",
+                Some("\u{2318}D"),
+                Some("DuplicateIcon"),
+                BlockMenuAction::Duplicate,
+                false,
+            ),
+            item_row(
+                "Delete",
+                Some("Del"),
+                Some("TrashIcon"),
+                BlockMenuAction::Delete,
+                false,
+            ),
             BlockMenuRow::Separator,
             item_row(
                 block_label(current_type),
@@ -774,7 +798,13 @@ pub fn block_menu_rows(
         ],
         BlockMenuPage::Turn => {
             let mut rows = vec![
-                item_row("Turn into", None, Some("ChevronLeftIcon"), BlockMenuAction::Back, false),
+                item_row(
+                    "Turn into",
+                    None,
+                    Some("ChevronLeftIcon"),
+                    BlockMenuAction::Back,
+                    false,
+                ),
                 BlockMenuRow::Separator,
             ];
             rows.extend(MENU_ITEMS.iter().map(|item| {
@@ -790,7 +820,13 @@ pub fn block_menu_rows(
         }
         // The colour page is a grid rather than rows; the back row is the only item row.
         BlockMenuPage::Color => vec![
-            item_row("Color", None, Some("ChevronLeftIcon"), BlockMenuAction::Back, false),
+            item_row(
+                "Color",
+                None,
+                Some("ChevronLeftIcon"),
+                BlockMenuAction::Back,
+                false,
+            ),
             BlockMenuRow::Separator,
         ],
     }
@@ -808,7 +844,10 @@ pub fn next_block_menu_row(rows: &[BlockMenuRow], current: usize, direction: i32
     if items.is_empty() {
         return 0;
     }
-    let position = items.iter().position(|index| *index == current).unwrap_or(0);
+    let position = items
+        .iter()
+        .position(|index| *index == current)
+        .unwrap_or(0);
     let next = if direction < 0 {
         (position + items.len() - 1) % items.len()
     } else {
@@ -947,7 +986,10 @@ mod tests {
     fn slash_image_only_matches_when_image_is_offered() {
         assert!(filter_menu_items("image", false).is_empty());
         let items = filter_menu_items("image", true);
-        assert_eq!(items.first().map(|item| item.block_type), Some(BlockType::Image));
+        assert_eq!(
+            items.first().map(|item| item.block_type),
+            Some(BlockType::Image)
+        );
     }
 
     #[test]
@@ -959,7 +1001,12 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            vec!["Bulleted list", "Numbered list", "To-do list", "Toggle list"]
+            vec![
+                "Bulleted list",
+                "Numbered list",
+                "To-do list",
+                "Toggle list"
+            ]
         );
         // An exact label match outranks every keyword match.
         let items = filter_menu_items("quote", false);
@@ -1012,14 +1059,21 @@ mod tests {
         assert_eq!(COLOR_OPTIONS.len(), 19);
         assert_eq!(COLOR_OPTIONS[0].color, BlockColor::Default);
         assert_eq!(COLOR_OPTIONS[0].label, "Default");
-        assert_eq!(COLOR_OPTIONS[BACKGROUND_COLORS_AT - 1].color, BlockColor::Red);
+        assert_eq!(
+            COLOR_OPTIONS[BACKGROUND_COLORS_AT - 1].color,
+            BlockColor::Red
+        );
         assert_eq!(
             COLOR_OPTIONS[BACKGROUND_COLORS_AT].color,
             BlockColor::GrayBackground
         );
         assert_eq!(COLOR_OPTIONS[18].label, "Red background");
         assert!(COLOR_OPTIONS[BACKGROUND_COLORS_AT].color.is_background());
-        assert!(!COLOR_OPTIONS[BACKGROUND_COLORS_AT - 1].color.is_background());
+        assert!(
+            !COLOR_OPTIONS[BACKGROUND_COLORS_AT - 1]
+                .color
+                .is_background()
+        );
         // The palette is exactly the block model's colour list.
         assert_eq!(
             COLOR_OPTIONS.map(|option| option.color).to_vec(),
@@ -1055,10 +1109,7 @@ mod tests {
             Some(BlockColor::RedBackground)
         );
         assert_eq!(color_option(None).color, BlockColor::Default);
-        assert_eq!(
-            color_option(Some(BlockColor::Blue)).label,
-            "Blue text"
-        );
+        assert_eq!(color_option(Some(BlockColor::Blue)).label, "Blue text");
         assert_eq!(note_color_index(BlockColor::Red), Some(8));
         assert_eq!(note_color_index(BlockColor::RedBackground), Some(8));
         assert_eq!(note_color_index(BlockColor::Default), None);
@@ -1262,16 +1313,18 @@ mod tests {
             MENU_MAX_HEIGHT
         );
         // The main page fits.
-        assert!(
-            block_menu_height(BlockMenuPage::Main, BlockType::Text, None) < MENU_MAX_HEIGHT
-        );
+        assert!(block_menu_height(BlockMenuPage::Main, BlockType::Text, None) < MENU_MAX_HEIGHT);
         let grid = color_grid_height(10);
         assert_eq!(grid, 3.0 + 8.0 + 2.0 * 32.0 + 4.0);
     }
 
     #[test]
     fn block_menu_main_page_has_the_original_rows_and_actions() {
-        let rows = block_menu_rows(BlockMenuPage::Main, BlockType::Heading2, Some(BlockColor::Blue));
+        let rows = block_menu_rows(
+            BlockMenuPage::Main,
+            BlockType::Heading2,
+            Some(BlockColor::Blue),
+        );
         let items: Vec<(&str, &BlockMenuAction)> = rows
             .iter()
             .filter_map(|row| match row {
@@ -1342,5 +1395,4 @@ mod tests {
         assert_eq!(next_color_option(0, -1), COLOR_OPTIONS.len() - 1);
         assert_eq!(next_color_option(COLOR_OPTIONS.len() - 1, 1), 0);
     }
-
 }

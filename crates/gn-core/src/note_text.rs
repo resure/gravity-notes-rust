@@ -70,9 +70,7 @@ pub fn is_editable_file_name(name: &str) -> bool {
     let leaf = basename(name);
     !leaf.is_empty()
         && !leaf.starts_with('.')
-        && (is_markdown_file(leaf)
-            || leaf.to_lowercase().ends_with(".txt")
-            || !leaf.contains('.'))
+        && (is_markdown_file(leaf) || leaf.to_lowercase().ends_with(".txt") || !leaf.contains('.'))
 }
 
 /// Reject bytes that cannot be edited as text (C0 controls other than tab/newline, and DEL).
@@ -200,11 +198,11 @@ pub fn de_markdown_inline(text: &str) -> String {
 
 /// A single flowing snippet of the body for the list preview.
 pub fn preview_from_content(text: &str) -> String {
-    static IMG_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\([^)]*\)").unwrap());
+    static IMG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\([^)]*\)").unwrap());
     static LINK_RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\([^)]*\)").unwrap());
-    static WIKI_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\[\]\n]+)\]\]").unwrap());
+    static WIKI_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[\[([^\[\]\n]+)\]\]").unwrap());
     static ANCHOR_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?m)^(\s{0,3}#{1,6}\s.*?)(?:[ \t]+\{#[^\s{}]+\})+[ \t]*$").unwrap()
     });
@@ -214,8 +212,7 @@ pub fn preview_from_content(text: &str) -> String {
         )
         .unwrap()
     });
-    static ESC_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\\([^\sA-Za-z0-9])").unwrap());
+    static ESC_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\([^\sA-Za-z0-9])").unwrap());
     static HARDBREAK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)\\$").unwrap());
 
     let s = IMG_RE.replace_all(text, "");
@@ -432,7 +429,10 @@ mod tests {
 
     #[test]
     fn rename_preserves_text_file_conventions() {
-        assert_eq!(renamed_file_name("Work/note.txt", "renamed").unwrap(), "renamed.txt");
+        assert_eq!(
+            renamed_file_name("Work/note.txt", "renamed").unwrap(),
+            "renamed.txt"
+        );
         assert_eq!(
             renamed_file_name("Work/note.txt", "pass.junk.txt").unwrap(),
             "pass.junk.txt"
@@ -506,7 +506,10 @@ mod tests {
         assert_eq!(sanitize_dir("..foo/.bar"), "..foo/.bar");
         assert_eq!(sanitize_dir("Work:1/Sub*2"), "Work 1/Sub 2");
         assert_eq!(sanitize_import_dir(".git/Notes"), "git/Notes");
-        assert_eq!(sanitize_import_dir("node_modules/Note"), "node_modules_/Note");
+        assert_eq!(
+            sanitize_import_dir("node_modules/Note"),
+            "node_modules_/Note"
+        );
     }
 
     #[test]
@@ -516,7 +519,11 @@ mod tests {
         let refs = attachment_refs_in(content);
         assert_eq!(
             refs,
-            vec!["Attachments/pie.png", "Attachments/report.pdf", "Attachments/a b.png"]
+            vec![
+                "Attachments/pie.png",
+                "Attachments/report.pdf",
+                "Attachments/a b.png"
+            ]
         );
         let images = attachment_image_refs_in(content);
         assert_eq!(images, vec!["Attachments/pie.png", "Attachments/a b.png"]);
@@ -527,7 +534,10 @@ mod tests {
         let content = "# Title {#id}\n\n![img](Attachments/x.png) A **bold** [link](https://x.y) \
                        [[Wiki]] and `code`\n- item one\n> quoted";
         let preview = preview_from_content(content);
-        assert!(preview.starts_with("Title A bold link Wiki and code item one quoted"), "{preview}");
+        assert!(
+            preview.starts_with("Title A bold link Wiki and code item one quoted"),
+            "{preview}"
+        );
         assert_eq!(preview.chars().count() <= 140, true);
     }
 
@@ -536,9 +546,10 @@ mod tests {
         let name = unique_name("Untitled", |candidate| candidate == "Untitled.md", MD_EXT).unwrap();
         assert_eq!(name, "Untitled 2.md");
         assert!(unique_name("x", |_| false, ".csv").is_err());
-        let attachment =
-            unique_attachment_name("my photo (1).png", |candidate| candidate == "my-photo-1.png")
-                .unwrap();
+        let attachment = unique_attachment_name("my photo (1).png", |candidate| {
+            candidate == "my-photo-1.png"
+        })
+        .unwrap();
         assert_eq!(attachment, "my-photo-1-2.png");
     }
 

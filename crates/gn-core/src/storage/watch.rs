@@ -18,13 +18,11 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use notify_debouncer_mini::{
-    new_debouncer, DebounceEventResult, DebouncedEventBatch, Debouncer,
-};
+use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, Debouncer, new_debouncer};
 
 use super::{StoreError, StoreResult};
 use crate::note_text::{
-    is_markdown_file, ATTACHMENTS_DIR, RENAME_TMP_SUFFIX, SKIP_DIR_NAMES, WRITE_TMP_SUFFIX,
+    ATTACHMENTS_DIR, RENAME_TMP_SUFFIX, SKIP_DIR_NAMES, WRITE_TMP_SUFFIX, is_markdown_file,
 };
 
 /// Quiet period the debouncer waits before flushing a batch of fs events. Mirrors
@@ -77,7 +75,7 @@ pub fn watch_rel_path(canon_root: &Path, path: &Path) -> Option<String> {
     }
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() || meta.is_file() => Some(segments.join("/")),
-        Ok(_) => None,                      // symlinks and special files are not listed
+        Ok(_) => None, // symlinks and special files are not listed
         Err(_) => Some(segments.join("/")), // gone/unreadable — unclassifiable, include
     }
 }
@@ -188,7 +186,10 @@ pub fn watch_folder(
     .map_err(watch_error)?;
     debouncer
         .watcher()
-        .watch(&canon_root, notify_debouncer_mini::notify::RecursiveMode::Recursive)
+        .watch(
+            &canon_root,
+            notify_debouncer_mini::notify::RecursiveMode::Recursive,
+        )
         .map_err(watch_error)?;
     Ok(FolderWatcher {
         root: canon_root,
@@ -244,11 +245,17 @@ mod tests {
         // Vanished/unclassifiable paths are included (a missed deletion is a bug, a spurious
         // refresh is cheap).
         assert_eq!(filter("Gone.txt"), Some("Gone.txt".to_string()));
-        assert_eq!(filter("Deleted/Note.md"), Some("Deleted/Note.md".to_string()));
+        assert_eq!(
+            filter("Deleted/Note.md"),
+            Some("Deleted/Note.md".to_string())
+        );
         // The root itself is unclassifiable → None here; `filter_watch_paths` special-cases it.
         assert_eq!(watch_rel_path(&fixture.root, &fixture.root), None);
         // A path outside the tree is ignored.
-        assert_eq!(watch_rel_path(&fixture.root, Path::new("/elsewhere/x.md")), None);
+        assert_eq!(
+            watch_rel_path(&fixture.root, Path::new("/elsewhere/x.md")),
+            None
+        );
     }
 
     #[test]
@@ -308,7 +315,10 @@ mod tests {
             std::os::unix::fs::symlink(fixture.path("Real.md"), fixture.path("link.png"))
                 .expect("symlink");
             // A symlink under a non-Markdown name is not classified → ignored.
-            assert_eq!(watch_rel_path(&fixture.root, &fixture.path("link.png")), None);
+            assert_eq!(
+                watch_rel_path(&fixture.root, &fixture.path("link.png")),
+                None
+            );
         }
     }
 

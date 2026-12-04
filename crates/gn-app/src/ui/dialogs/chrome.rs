@@ -283,7 +283,14 @@ fn segmented_impl(
             option = option.hover(move |this| this.text_color(hover_text));
         }
         if let Some(dot) = segment.dot {
-            option = option.child(div().flex_none().w(px(9.0)).h(px(9.0)).rounded_full().bg(dot));
+            option = option.child(
+                div()
+                    .flex_none()
+                    .w(px(9.0))
+                    .h(px(9.0))
+                    .rounded_full()
+                    .bg(dot),
+            );
         }
         option = option.child(segment.label);
         let on_select = on_select.clone();
@@ -641,11 +648,5 @@ pub fn kbd_cap(theme: &Theme, keys: &[String]) -> Div {
 
 // ── Callbacks ───────────────────────────────────────────────────────────────────────────────
 
-
-
 // Re-export the dialog primitives the sheets use, so each file needs one import.
 pub use crate::widgets::dialog::{body, footer, header};
-
-
-
-

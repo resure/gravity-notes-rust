@@ -59,7 +59,9 @@ impl StorageBackend {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|backend| backend.as_str() == text)
+        Self::ALL
+            .into_iter()
+            .find(|backend| backend.as_str() == text)
     }
 }
 
@@ -101,10 +103,13 @@ impl WorkspaceEntry {
 
 /// A folder path's stable workspace id (trailing separators stripped so re-picks dedupe).
 pub fn workspace_id_for_path(path: &str) -> String {
-    let normalized = path
-        .trim_end_matches(|character: char| character == '/' || character == '\\');
+    let normalized = path.trim_end_matches(|character: char| character == '/' || character == '\\');
     // `/` alone normalizes to empty — fall back to the raw path, exactly like the TS `|| path`.
-    let normalized = if normalized.is_empty() { path } else { normalized };
+    let normalized = if normalized.is_empty() {
+        path
+    } else {
+        normalized
+    };
     format!("tauri:{normalized}")
 }
 
@@ -129,12 +134,8 @@ fn now_ms() -> Timestamp {
     let mut previous = LAST_STAMP.load(Ordering::Relaxed);
     loop {
         let next = wall.max(previous.saturating_add(1));
-        match LAST_STAMP.compare_exchange_weak(
-            previous,
-            next,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
+        match LAST_STAMP.compare_exchange_weak(previous, next, Ordering::Relaxed, Ordering::Relaxed)
+        {
             Ok(_) => return next,
             Err(actual) => previous = actual,
         }
@@ -476,7 +477,10 @@ mod tests {
         // A missing label/backend/path falls back to the struct defaults, not a parse failure.
         assert_eq!(loaded[1].label, "");
         assert_eq!(loaded[1].backend, StorageBackend::TauriFs);
-        assert_eq!(registry.load_last_active_id().unwrap().as_deref(), Some("tauri:/B"));
+        assert_eq!(
+            registry.load_last_active_id().unwrap().as_deref(),
+            Some("tauri:/B")
+        );
     }
 
     #[test]

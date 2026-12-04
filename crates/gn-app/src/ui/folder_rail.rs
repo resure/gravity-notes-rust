@@ -41,7 +41,13 @@ pub fn render(
         .py(px(6.0))
         .overflow_y_scroll()
         .child(group_label(&theme, "Library", false))
-        .child(all_notes_row(&theme, width, selected.is_none(), all_count, cx));
+        .child(all_notes_row(
+            &theme,
+            width,
+            selected.is_none(),
+            all_count,
+            cx,
+        ));
 
     if !rows.is_empty() {
         items = items.child(group_label(&theme, "Folders", true));
@@ -60,7 +66,9 @@ pub fn render(
             crate::app::FolderEdit::New(_) => false,
         });
         let mut el = div()
-            .id(gpui::ElementId::Name(format!("rail-row:{}", row.path).into()))
+            .id(gpui::ElementId::Name(
+                format!("rail-row:{}", row.path).into(),
+            ))
             .flex()
             .flex_none()
             .items_center()
@@ -76,11 +84,7 @@ pub fn render(
                 let hover = row_theme.bg_hover;
                 let selected = selected_here;
                 move |this| {
-                    if selected {
-                        this
-                    } else {
-                        this.bg(hover)
-                    }
+                    if selected { this } else { this.bg(hover) }
                 }
             })
             .when(!editing, |this| {
@@ -92,10 +96,7 @@ pub fn render(
         el = el.on_mouse_down(
             gpui::MouseButton::Right,
             cx.listener(move |this, _, _window, cx| {
-                this.open_menu(
-                    crate::app::MenuKind::RailRow(path_for_menu.clone()),
-                    cx,
-                );
+                this.open_menu(crate::app::MenuKind::RailRow(path_for_menu.clone()), cx);
             }),
         );
         for _ in 0..depth {
@@ -113,7 +114,9 @@ pub fn render(
             let toggle_path = row.path.clone();
             el = el.child(
                 div()
-                    .id(gpui::ElementId::Name(format!("rail-caret:{}", row.path).into()))
+                    .id(gpui::ElementId::Name(
+                        format!("rail-caret:{}", row.path).into(),
+                    ))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -139,7 +142,15 @@ pub fn render(
             el = el.child(div().flex_none().w(px(CARET_WIDTH)).h(px(CARET_WIDTH)));
         }
         el = el
-            .child(glyph("folder", 15.0, if selected_here { row_theme.text_3 } else { row_theme.text_4 }))
+            .child(glyph(
+                "folder",
+                15.0,
+                if selected_here {
+                    row_theme.text_3
+                } else {
+                    row_theme.text_4
+                },
+            ))
             .child(if editing {
                 div()
                     .flex_1()
@@ -205,12 +216,7 @@ pub fn render(
             row = row.child(div().flex_none().w(px(CARET_WIDTH)).h(px(CARET_WIDTH)));
             row = row
                 .child(glyph("folder", 15.0, theme.text_4))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(rename_input.clone()),
-                );
+                .child(div().flex_1().min_w_0().child(rename_input.clone()));
             items = items.child(row);
         }
     }
@@ -233,12 +239,7 @@ pub fn render(
         row = row
             .child(div().flex_none().w(px(CARET_WIDTH)).h(px(CARET_WIDTH)))
             .child(glyph("folder", 15.0, theme.text_4))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(rename_input.clone()),
-            );
+            .child(div().flex_1().min_w_0().child(rename_input.clone()));
         items = items.child(row);
     }
 
@@ -328,33 +329,30 @@ fn all_notes_row(
 
 fn trash_row(theme: &Theme, width: f32) -> impl IntoElement {
     let t = theme.clone();
-    div()
-        .flex_none()
-        .pb(px(8.0))
-        .child(
-            div()
-                .id("rail-trash")
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .w(px(width - 16.0))
-                .h(px(ROW_HEIGHT))
-                .mx(px(8.0))
-                .px(px(8.0))
-                .rounded(px(tokens::R_SM))
-                .cursor_pointer()
-                .hover(move |this| this.bg(t.bg_hover))
-                .child(div().flex_none().w(px(CARET_WIDTH)).h(px(CARET_WIDTH)))
-                .child(glyph("trash", 15.0, t.text_4))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(tokens::FS_UI))
-                        .line_height(px(tokens::LH_UI))
-                        .text_color(t.text_2)
-                        .child("Trash"),
-                ),
-        )
+    div().flex_none().pb(px(8.0)).child(
+        div()
+            .id("rail-trash")
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .w(px(width - 16.0))
+            .h(px(ROW_HEIGHT))
+            .mx(px(8.0))
+            .px(px(8.0))
+            .rounded(px(tokens::R_SM))
+            .cursor_pointer()
+            .hover(move |this| this.bg(t.bg_hover))
+            .child(div().flex_none().w(px(CARET_WIDTH)).h(px(CARET_WIDTH)))
+            .child(glyph("trash", 15.0, t.text_4))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(tokens::FS_UI))
+                    .line_height(px(tokens::LH_UI))
+                    .text_color(t.text_2)
+                    .child("Trash"),
+            ),
+    )
 }
 
 fn _unused(_h: Hsla) {}

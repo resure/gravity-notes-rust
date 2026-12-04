@@ -16,9 +16,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::{NoteStore, StoreError, StoreResult};
 use crate::note_text::{
-    assert_plain_text, basename, dirname, is_attachment_ref, is_editable_file_name,
-    is_markdown_file, join_path, sanitize_import_dir, sanitize_segment, split_ext,
-    write_note_content, ATTACHMENTS_DIR, FOLDER_MARKER,
+    ATTACHMENTS_DIR, FOLDER_MARKER, assert_plain_text, basename, dirname, is_attachment_ref,
+    is_editable_file_name, is_markdown_file, join_path, sanitize_import_dir, sanitize_segment,
+    split_ext, write_note_content,
 };
 use crate::types::NoteCreateOptions;
 
@@ -49,7 +49,11 @@ fn zip_error(error: zip::result::ZipError) -> StoreError {
 ///
 /// Pure, so it is unit-testable without a store.
 pub fn empty_folder_markers(folders: &[String], note_ids: &[String]) -> Vec<String> {
-    let has_notes = |folder: &str| note_ids.iter().any(|id| id.starts_with(&format!("{folder}/")));
+    let has_notes = |folder: &str| {
+        note_ids
+            .iter()
+            .any(|id| id.starts_with(&format!("{folder}/")))
+    };
     let empty: Vec<String> = folders
         .iter()
         .filter(|folder| !folder.is_empty() && !has_notes(folder))
@@ -93,7 +97,9 @@ pub fn build_export_zip(store: &dyn NoteStore) -> StoreResult<ExportZip> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (name, bytes) in &files {
-        writer.start_file(name.as_str(), options).map_err(zip_error)?;
+        writer
+            .start_file(name.as_str(), options)
+            .map_err(zip_error)?;
         writer.write_all(bytes)?;
     }
     let cursor = writer.finish().map_err(zip_error)?;
@@ -193,12 +199,7 @@ fn import_zip_entries(
         // Preserve the entry's subfolder path (sanitized: drops `.`/`..`), so a zip exported with
         // nested folders re-imports into the same structure instead of flattening.
         let content = decode_imported(&path, &bytes)?;
-        import_one(
-            store,
-            &path,
-            &content,
-            &sanitize_import_dir(dirname(&path)),
-        )?;
+        import_one(store, &path, &content, &sanitize_import_dir(dirname(&path)))?;
         count += 1;
     }
     Ok(count)
@@ -255,8 +256,8 @@ pub fn import_notes_from_paths(store: &dyn NoteStore, paths: &[PathBuf]) -> Stor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::fs_store::FileSystemNoteStore;
     use crate::storage::NoteStore;
+    use crate::storage::fs_store::FileSystemNoteStore;
     use tempfile::TempDir;
 
     type Store = FileSystemNoteStore;
@@ -313,10 +314,7 @@ mod tests {
             vec!["Archive".to_string()]
         );
         assert_eq!(
-            empty_folder_markers(
-                &["Archive".to_string(), "Archive/2023".to_string()],
-                &[]
-            ),
+            empty_folder_markers(&["Archive".to_string(), "Archive/2023".to_string()], &[]),
             vec!["Archive/2023".to_string()]
         );
     }
@@ -412,7 +410,10 @@ mod tests {
         let mut titles: Vec<String> = store.list().unwrap().into_iter().map(|m| m.title).collect();
         titles.sort();
         assert_eq!(titles, vec!["Groceries", "Ideas"]);
-        assert_eq!(store.get("Groceries.md").unwrap().content, "# Groceries\n\nmilk");
+        assert_eq!(
+            store.get("Groceries.md").unwrap().content,
+            "# Groceries\n\nmilk"
+        );
     }
 
     #[test]
@@ -449,10 +450,7 @@ mod tests {
         assert_eq!(count, 3);
         let mut ids: Vec<String> = store.list().unwrap().into_iter().map(|m| m.id).collect();
         ids.sort();
-        assert_eq!(
-            ids,
-            vec!["Top.md", "Work/Note.md", "Work/Projects/Plan.md"]
-        );
+        assert_eq!(ids, vec!["Top.md", "Work/Note.md", "Work/Projects/Plan.md"]);
         assert_eq!(
             store.get("Work/Projects/Plan.md").unwrap().content,
             "plan body"
@@ -462,10 +460,7 @@ mod tests {
     #[test]
     fn import_recreates_empty_folders_without_counting_markers() {
         let (_dir, store) = temp_store();
-        let zip = make_zip(&[
-            ("Top.md", b"top body"),
-            ("Archive/2023/.gnkeep", b""),
-        ]);
+        let zip = make_zip(&[("Top.md", b"top body"), ("Archive/2023/.gnkeep", b"")]);
         let count = import_zip(&store, &zip).unwrap();
         assert_eq!(count, 1, "the marker is not a note");
         assert_eq!(

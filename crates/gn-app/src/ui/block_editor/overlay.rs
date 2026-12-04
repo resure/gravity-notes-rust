@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use super::menus::{
-    self, BlockMenuAction, BlockMenuPage, BlockMenuRow, ColorOption, MenuAnchor, MENU_WIDTH,
+    self, BlockMenuAction, BlockMenuPage, BlockMenuRow, ColorOption, MENU_WIDTH, MenuAnchor,
     TOOLBAR_HEIGHT,
 };
 use super::{BlockEditor, BlockEditorOptions, TableAction};
@@ -356,7 +356,9 @@ impl BlockEditor {
     // -------------------------------------------------------------------------------------
 
     /// Current type / colour of the menu's first target, for the menu's dynamic labels.
-    pub(super) fn block_menu_context(&self) -> (BlockType, Option<gn_core::block_model::BlockColor>) {
+    pub(super) fn block_menu_context(
+        &self,
+    ) -> (BlockType, Option<gn_core::block_model::BlockColor>) {
         let ids = self.block_menu_ids();
         let Some(block) = ids.first().and_then(|id| self.document.block_by_id(id)) else {
             return (BlockType::Text, None);
@@ -573,8 +575,8 @@ impl BlockEditor {
         let last_bottom = f32::from(bounds.bottom());
         let x = f32::from(bounds.left());
         let height = TOOLBAR_HEIGHT;
-        let fits_above = first_top - height - menus::TOOLBAR_GAP
-            >= viewport.top + menus::MENU_VIEWPORT_MARGIN;
+        let fits_above =
+            first_top - height - menus::TOOLBAR_GAP >= viewport.top + menus::MENU_VIEWPORT_MARGIN;
         let top = if fits_above {
             first_top - height - menus::TOOLBAR_GAP
         } else {
@@ -663,7 +665,6 @@ impl BlockEditor {
         );
         Some(bar.into_any_element())
     }
-
 
     // -------------------------------------------------------------------------------------
     // `[[` note picker (WikiSuggestMenu.tsx)
@@ -800,22 +801,20 @@ impl BlockEditor {
                 .child(icon(icon_name, 14.0, white))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
             let button = match key {
-                "img-expand" => button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_image_lightbox(index, window, cx);
-                })),
-                "img-alt" => button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.begin_alt_edit(index, window, cx);
-                })),
+                "img-expand" => {
+                    button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.open_image_lightbox(index, window, cx);
+                    }))
+                }
+                "img-alt" => {
+                    button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.begin_alt_edit(index, window, cx);
+                    }))
+                }
                 _ => button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let block_id = this
-                        .document
-                        .block(index)
-                        .map(|block| block.id.clone());
+                    let block_id = this.document.block(index).map(|block| block.id.clone());
                     if let Some(block_id) = block_id {
-                        this.start_image_picker(
-                            super::ImagePick::Replace { block_id },
-                            cx,
-                        );
+                        this.start_image_picker(super::ImagePick::Replace { block_id }, cx);
                     }
                 })),
             };
@@ -830,10 +829,8 @@ impl BlockEditor {
         let (_, image) = self.image_layout_rect(&block_id)?;
         let width = f32::from(image.size.width).clamp(240.0, 560.0);
         let height = 36.0;
-        let (left, top) = self.layer_point(
-            f32::from(image.left()),
-            f32::from(image.bottom()) + 6.0,
-        );
+        let (left, top) =
+            self.layer_point(f32::from(image.left()), f32::from(image.bottom()) + 6.0);
         self.alt_rect_local = Some((left, top, left + width, top + height));
         Some(
             div()
@@ -904,14 +901,24 @@ impl BlockEditor {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
 
         let buttons: [(&'static str, &'static str, TableAction, bool); 4] = [
-            ("table-header-row", "Header row", TableAction::ToggleHeaderRow, header_row),
+            (
+                "table-header-row",
+                "Header row",
+                TableAction::ToggleHeaderRow,
+                header_row,
+            ),
             (
                 "table-header-column",
                 "Header column",
                 TableAction::ToggleHeaderColumn,
                 header_column,
             ),
-            ("table-delete-row", "Delete row", TableAction::DeleteRow, false),
+            (
+                "table-delete-row",
+                "Delete row",
+                TableAction::DeleteRow,
+                false,
+            ),
             (
                 "table-delete-column",
                 "Delete column",
@@ -952,9 +959,11 @@ impl BlockEditor {
             if active {
                 button = button.bg(self.options.bg_hover);
             }
-            bar = bar.child(button.child(label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.run_table_action(index, action, cx);
-            })));
+            bar = bar.child(button.child(label).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    this.run_table_action(index, action, cx);
+                },
+            )));
         }
 
         // The strips: `+` along the bottom edge (add row) and the right edge (add column).
@@ -962,10 +971,8 @@ impl BlockEditor {
         controls = controls.child(bar);
         let add_bg = self.options.bg_selected;
         let hover_bg = self.options.bg_hover;
-        let (row_left, row_top) = self.layer_point(
-            f32::from(grid.left()),
-            f32::from(grid.bottom()) + 2.0,
-        );
+        let (row_left, row_top) =
+            self.layer_point(f32::from(grid.left()), f32::from(grid.bottom()) + 2.0);
         controls = controls.child(
             div()
                 .id("table-add-row")
@@ -989,10 +996,8 @@ impl BlockEditor {
                     this.run_table_action(index, TableAction::AddRow, cx);
                 })),
         );
-        let (column_left, column_top) = self.layer_point(
-            f32::from(grid.right()) + 2.0,
-            f32::from(grid.top()),
-        );
+        let (column_left, column_top) =
+            self.layer_point(f32::from(grid.right()) + 2.0, f32::from(grid.top()));
         controls = controls.child(
             div()
                 .id("table-add-column")

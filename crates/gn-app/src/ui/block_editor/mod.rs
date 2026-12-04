@@ -48,17 +48,34 @@
 //!   column, and a hover toolbar (plus the add strips) adds/removes rows and columns and toggles
 //!   the header flags (`table.rs` + `EditorDocument`'s table ops).
 //!
+//! ## Text input (IME)
+//!
+//! Printable input does **not** go through `on_key_down`: the platform input context owns every
+//! printable key, so macOS can run an input method on it. A typed character arrives as Cocoa's
+//! `insertText:` → [`EntityInputHandler::replace_text_in_range`], composition text as
+//! `setMarkedText:` → [`EntityInputHandler::replace_and_mark_text_in_range`] (rendered with the
+//! 1px underline `layout::inline_runs` paints for marked ranges, like the source editor), and a
+//! commit as `insertText:`/`unmarkText:`. The keyboard handler keeps only the editing keys (Enter,
+//! Backspace/Delete, Tab, arrows, Home/End), the chords and the menu navigation; Markdown-as-you-type,
+//! the slash trigger and the `[[` picker are driven from the insert funnel ([`type_platform_text`])
+//! so they see exactly the text the platform delivered — including composed text, which never
+//! triggers them (matching the original: no Markdown rewrite while composing). A focused table cell
+//! routes the same platform calls into the cell and paints its own composition underline.
+//!
 //! ## Verification hooks
 //!
 //! `GN_BLOCK_DEBUG` drives one deterministic state after the first layout so screenshots can show
 //! surfaces that otherwise need a pointer/keystroke (the normal UI paths remain the only way a user
 //! reaches them): the pass-1/2 values (`slash[:query]`, `blockmenu[:turn|:color]`,
 //! `toolbar[:start-end]`, `hover[:index]`, `drag[:root-target-edge]`) plus the pass-3 values
-//! `wikimenu[:query]`, `image[:alt]`, `table[:row-column]` and `linkeditor`. Pair it with
+//! `wikimenu[:query]`, `image[:alt]`, `table[:row-column]`, `linkeditor`, and `compose[:text]` (an
+//! IME composition in the caret's block: the marked range is what a CJK input method would leave
+//! before committing; it cannot be produced by synthetic keystrokes). Pair it with
 //! `GN_DEBUG="theme:light,openid:<note id>"` to open the note first.
 //!
 //! Deferred still: image drag-resize, rich-HTML multiline paste, wiki-link tips for re-pointing
-//! without the keyboard, table-cell rich paste/IME, and syntax highlighting.
+//! without the keyboard, composition *inside* table cells sharing the block-level undo coalescing
+//! exactly, and syntax highlighting.
 
 pub mod decorate;
 pub mod document;
@@ -80,10 +97,10 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla,
-    IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, InspectorElementId, Point, Render, ScrollHandle, SharedString, Style, UTF16Selection,
-    Window, actions, div, point, prelude::*,
-    px, relative, size,
+    InspectorElementId, IntoElement, KeyDownEvent, Keystroke, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle,
+    SharedString, Style, UTF16Selection, Window, actions, div, fill, point, prelude::*, px,
+    relative, size,
 };
 
 use gn_core::block_model::{Block, BlockColor, BlockType, DropEdge};
@@ -97,10 +114,10 @@ use self::layout::{ChromeHit, DocLayout, ShapingCache, WikiLayout};
 use crate::ui::images::ImageSize;
 use crate::widgets::text_input::{InputStyle, TextInput};
 
-pub use self::host::BlockEditorHost;
 pub use self::document::Mark;
-pub use self::render::{paint_document, ChromeState};
+pub use self::host::BlockEditorHost;
 use self::menus::{BlockMenuPage, MenuAnchor};
+pub use self::render::{ChromeState, paint_document};
 
 // ---------------------------------------------------------------------------------------------
 // Options
@@ -358,10 +375,257 @@ actions!(
     ]
 );
 
+// ---------------------------------------------------------------------------------------------
+// Platform text input (the insertText pipeline)
+// ---------------------------------------------------------------------------------------------
+//
+// Printable input reaches this editor only through [`EntityInputHandler`]: macOS calls `insertText:`
+// (`replace_text_in_range`) for a typed character, `setMarkedText:` (`replace_and_mark_text_in_range`)
+// while an input method composes, and `unmarkText:` when a composition ends without a replacement.
+// The keyboard path must not type characters of its own: the old handler inserted `key_char` and
+// consumed the event, so the input context never saw the key, no composition could start, and any
+// platform insert would have inserted the character twice. The functions below hold the non-gpui
+// half of that pipeline, so the platform call sequence is unit-testable without a window.
 
-// ---------------------------------------------------------------------------------------------
-// Pass-2 interaction state
-// ---------------------------------------------------------------------------------------------
+/// Which owner a keystroke's character input has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyRoute {
+    /// The platform text input context owns it: the character arrives through `insertText` →
+    /// [`EntityInputHandler::replace_text_in_range`] (printable characters, space, dead keys, and
+    /// every character an input method composes).
+    PlatformText,
+    /// The editor's own key handling owns it (editing keys, navigation, chords and the menu
+    /// navigation those chords reach).
+    Editor,
+}
+
+/// Whether [`BlockEditor::on_key_down`] must leave a keystroke to the platform text input.
+///
+/// Enter and Tab carry `"\n"`/`"\t"` in `key_char` but are editing keys, not text, so control
+/// characters stay with the editor. Command/control/option/function combinations are classified
+/// `Editor` as well: the handler uses them for chords and word movement, and the option-typing path
+/// returns without consuming so those characters still reach the input context as modified text.
+fn key_route(keystroke: &Keystroke) -> KeyRoute {
+    let modifiers = keystroke.modifiers;
+    if modifiers.platform || modifiers.control || modifiers.alt || modifiers.function {
+        return KeyRoute::Editor;
+    }
+    match keystroke.key_char.as_deref() {
+        Some(chars) if chars.chars().any(|ch| !ch.is_control()) => KeyRoute::PlatformText,
+        _ => KeyRoute::Editor,
+    }
+}
+
+/// What a plain, unmarked `insertText` did (including the Markdown-as-you-type and menu-trigger side
+/// effects that used to run in the raw key path).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TypedText {
+    /// The space completed a Markdown prefix: the block converted and the space was swallowed.
+    converted: bool,
+    /// A slash-menu trigger, anchored at the byte offset the typed `/` occupies.
+    slash: Option<usize>,
+    /// A `[[` picker trigger: the block index and the byte offset of the first `[`.
+    wiki: Option<(usize, usize)>,
+}
+
+/// The document half of a plain `insertText` (a printable character or a space).
+///
+/// Markdown-as-you-type and the menu triggers are evaluated here rather than in the key handler so
+/// they work identically for layout characters, dead keys and IME commits. Composed text never
+/// reaches this function (it goes through [`ime_replace_marked`]), which is what keeps a
+/// composition from rewriting Markdown before it is committed — the original guards its `input`
+/// logic with `isComposing` for the same reason.
+fn type_platform_text(
+    document: &mut EditorDocument,
+    text: &str,
+    slash_open: bool,
+    wiki_open: bool,
+    block_selection: bool,
+) -> TypedText {
+    if text.is_empty() {
+        return TypedText::default();
+    }
+    let caret = document.caret();
+    // The space that completes `#` / `-` / `>` / `1.` … converts the block and is swallowed, exactly
+    // as the raw-key path did before inserting the space.
+    if text == " " && !slash_open && document.markdown_prefix_on_space() {
+        return TypedText {
+            converted: true,
+            ..TypedText::default()
+        };
+    }
+    // `/` opens the slash menu at a line start or after whitespace. Evaluated before the character
+    // lands: the anchor is the byte the caret is about to occupy.
+    let mut slash = None;
+    if text == "/" && !slash_open && !block_selection {
+        let block_type = document.block(caret.block).map(|block| block.block_type);
+        if block_type.is_some_and(|block_type| block_type != BlockType::Code) {
+            let plain = document.text_of(caret.block);
+            let before = &plain[..caret.offset.min(plain.len())];
+            if menus::slash_should_open(before) {
+                slash = Some(caret.offset);
+            }
+        }
+    }
+    document.insert_text(text);
+    // `[[` opens the note picker once the *second* bracket has landed (the original checks the
+    // text in its `input` event); the old key path evaluated this before the insert and so never
+    // fired. Only a single `[` can complete the trigger, and never inside a code block.
+    let mut wiki = None;
+    if text == "[" && !wiki_open && !slash_open && !block_selection {
+        let after = document.caret();
+        let block_type = document.block(after.block).map(|block| block.block_type);
+        if block_type.is_some_and(|block_type| block_type != BlockType::Code) {
+            let plain = document.text_of(after.block);
+            if let Some(anchor) = wiki::trigger_anchor(&plain, after.offset, false) {
+                wiki = Some((after.block, anchor));
+            }
+        }
+    }
+    TypedText {
+        converted: false,
+        slash,
+        wiki,
+    }
+}
+
+/// The explicit-replacement half of [`EntityInputHandler::replace_text_in_range`]: a replacement
+/// range from the platform, or a composition being committed (a `insertText` with no range while a
+/// marked range is open). Returns `false` for a plain insert — the caller runs
+/// [`type_platform_text`] for it.
+fn ime_replace_explicit(
+    document: &mut EditorDocument,
+    range_utf16: Option<std::ops::Range<usize>>,
+    text: &str,
+) -> bool {
+    if let Some(range) = range_utf16 {
+        let start = document.cursor_from_global(range.start);
+        let end = document.cursor_from_global(range.end);
+        document.replace_text_range(start, end, text);
+        return true;
+    }
+    if document.marked().is_some() {
+        document.unmark_selection_replace(text);
+        return true;
+    }
+    false
+}
+
+/// The document half of [`EntityInputHandler::replace_and_mark_text_in_range`]: swap the composition
+/// text in and remember it as a marked (underlined) range until the input method commits.
+fn ime_replace_marked(
+    document: &mut EditorDocument,
+    range_utf16: Option<std::ops::Range<usize>>,
+    new_text: &str,
+    new_selected_range_utf16: Option<std::ops::Range<usize>>,
+) {
+    let (start, end) = match range_utf16 {
+        Some(range) => (
+            document.cursor_from_global(range.start),
+            document.cursor_from_global(range.end),
+        ),
+        None => match document
+            .marked()
+            .map(|marked| (marked.block, marked.range.clone()))
+        {
+            Some((block, range)) => (
+                Cursor::new(block, range.start),
+                Cursor::new(block, range.end),
+            ),
+            None => {
+                let selection = document.selection().normalized();
+                (selection.0, selection.1)
+            }
+        },
+    };
+    let selected = new_selected_range_utf16.map(|range| {
+        document::utf16_to_utf8(new_text, range.start)..document::utf16_to_utf8(new_text, range.end)
+    });
+    document.replace_marked(start, end, new_text, selected);
+}
+
+/// The document half of [`EntityInputHandler::unmark_text`]: the composition ended without a
+/// replacement, so its text stays and stops being marked.
+fn ime_unmark(document: &mut EditorDocument) {
+    document.unmark();
+}
+
+/// UTF-8 byte offset → UTF-16 offset (the input-handler protocol counts UTF-16 units).
+fn utf8_to_utf16(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())].encode_utf16().count()
+}
+
+/// A table cell's plain text (its inline HTML flattened), shared by the cell-editing paths.
+fn table_cell_plain_text(document: &EditorDocument, index: usize, pos: CellPos) -> String {
+    document
+        .table_data(index)
+        .map(|data| crate::ui::inline::InlineDoc::parse(table::cell_html(data, pos)).text())
+        .unwrap_or_default()
+}
+
+/// Replace text inside a focused table cell through the platform edit path. `mark` keeps the
+/// inserted range as the cell's composition range (the marked text the cell caret underlines).
+///
+/// A composition start/commit forces an undo boundary (`set_cursor` drops the coalescing key), so
+/// one composition is one undo step — the same edit-unit the block-level document path uses.
+fn replace_table_cell_ime(
+    document: &mut EditorDocument,
+    state: &mut TableEditState,
+    range_utf16: Option<std::ops::Range<usize>>,
+    text: &str,
+    mark: bool,
+    selected_utf16: Option<std::ops::Range<usize>>,
+) -> bool {
+    let Some(index) = state.block_index(document) else {
+        return false;
+    };
+    let cell_text = table_cell_plain_text(document, index, state.pos);
+    let (start, end) = match range_utf16 {
+        Some(range) => (
+            document::utf16_to_utf8(&cell_text, range.start),
+            document::utf16_to_utf8(&cell_text, range.end),
+        ),
+        None => match &state.marked {
+            Some(marked) => (
+                marked.start.min(cell_text.len()),
+                marked.end.min(cell_text.len()),
+            ),
+            None => (
+                state.cursor.min(cell_text.len()),
+                state.cursor.min(cell_text.len()),
+            ),
+        },
+    };
+    let end = end.max(start);
+    let composition_start = mark && state.marked.is_none();
+    let composition_end = !mark && state.marked.is_some();
+    if composition_start {
+        document.set_cursor(Cursor::new(index, 0), false);
+    }
+    let Some(cell_html) = document
+        .table_data(index)
+        .map(|data| table::cell_html(data, state.pos).to_string())
+    else {
+        return false;
+    };
+    let mut cell = crate::ui::inline::InlineDoc::parse(&cell_html);
+    cell.apply_edit(start, end, text);
+    let next_text = cell.text();
+    let caret = (start + text.len()).min(next_text.len());
+    if !document.set_table_cell_html(index, state.pos, &cell.to_html()) {
+        return false;
+    }
+    state.cursor = match selected_utf16 {
+        Some(range) => (start + document::utf16_to_utf8(text, range.end)).min(next_text.len()),
+        None => caret,
+    };
+    let marked_end = (start + text.len()).min(next_text.len());
+    state.marked = (mark && marked_end > start).then_some(start..marked_end);
+    if composition_end {
+        document.set_cursor(Cursor::new(index, 0), false);
+    }
+    true
+}
 
 /// A block selection: the whole highlighted run plus the two ends the arrow keys extend from.
 /// Blocks are addressed by id because indices move under an edit; the id set is recomputed from the
@@ -414,7 +678,6 @@ impl SlashState {
     fn block_index(&self, document: &EditorDocument) -> Option<usize> {
         document.block_index(&self.block_id)
     }
-
 }
 
 /// The open block-actions menu (`BlockMenu.tsx`).
@@ -490,6 +753,9 @@ struct TableEditState {
     pos: CellPos,
     /// Caret byte offset inside the cell's plain text.
     cursor: usize,
+    /// The open IME composition range inside the cell's plain text (marked/underlined until the
+    /// input method commits), in bytes. Mirrors [`EditorDocument::marked`] for the cell editor.
+    marked: Option<std::ops::Range<usize>>,
 }
 
 impl TableEditState {
@@ -891,11 +1157,7 @@ impl BlockEditor {
         let anchor = first.id.clone();
         let focus = last.id.clone();
         let ids = menus::all_ids(self.document.blocks());
-        self.block_selection = Some(BlockSelection {
-            anchor,
-            focus,
-            ids,
-        });
+        self.block_selection = Some(BlockSelection { anchor, focus, ids });
         self.document.set_cursor(Cursor::new(0, 0), false);
         self.block_menu = None;
         self.slash = None;
@@ -903,7 +1165,10 @@ impl BlockEditor {
 
     /// Select every block and show the toolbar (used by the debug harness for captures).
     fn select_blocks(&mut self, indices: &[usize]) {
-        let Some(first) = indices.first().and_then(|index| self.document.block(*index)) else {
+        let Some(first) = indices
+            .first()
+            .and_then(|index| self.document.block(*index))
+        else {
             return;
         };
         let Some(last) = indices.last().and_then(|index| self.document.block(*index)) else {
@@ -912,12 +1177,9 @@ impl BlockEditor {
         let anchor = first.id.clone();
         let focus = last.id.clone();
         let ids = menus::range_ids(self.document.blocks(), &anchor, &focus);
-        self.document.set_cursor(Cursor::new(*indices.first().unwrap_or(&0), 0), false);
-        self.block_selection = Some(BlockSelection {
-            anchor,
-            focus,
-            ids,
-        });
+        self.document
+            .set_cursor(Cursor::new(*indices.first().unwrap_or(&0), 0), false);
+        self.block_selection = Some(BlockSelection { anchor, focus, ids });
     }
 
     // -------------------------------------------------------------------------------------
@@ -1042,12 +1304,7 @@ impl BlockEditor {
     // -------------------------------------------------------------------------------------
 
     /// Open the block-actions menu for a block (routed from a handle/plus click or right-click).
-    fn open_block_menu(
-        &mut self,
-        block_id: &str,
-        page: BlockMenuPage,
-        anchor: MenuAnchor,
-    ) {
+    fn open_block_menu(&mut self, block_id: &str, page: BlockMenuPage, anchor: MenuAnchor) {
         let target_ids = match &self.block_selection {
             Some(selection) if selection.ids.contains(block_id) => {
                 selection.target_ids(&self.document)
@@ -1154,12 +1411,7 @@ impl BlockEditor {
     }
 
     /// Apply a colour to the targets.
-    fn color_block_targets(
-        &mut self,
-        ids: &[String],
-        color: BlockColor,
-        cx: &mut Context<Self>,
-    ) {
+    fn color_block_targets(&mut self, ids: &[String], color: BlockColor, cx: &mut Context<Self>) {
         self.block_menu = None;
         if self.document.set_block_colors(ids, color) {
             self.after_edit(cx);
@@ -1239,10 +1491,7 @@ impl BlockEditor {
                     && layout.table_grid_rect(block).is_some_and(|grid| {
                         let envelope = Bounds::new(
                             point(grid.left() - px(20.0), grid.top() - px(48.0)),
-                            size(
-                                grid.size.width + px(40.0),
-                                grid.size.height + px(96.0),
-                            ),
+                            size(grid.size.width + px(40.0), grid.size.height + px(96.0)),
                         );
                         envelope.contains(&local)
                     })
@@ -1420,7 +1669,10 @@ impl BlockEditor {
             return;
         };
         let target_id = target_block.id.clone();
-        if self.document.move_block_ids(&drag.roots, &target_id, target.edge) {
+        if self
+            .document
+            .move_block_ids(&drag.roots, &target_id, target.edge)
+        {
             self.after_edit(cx);
         } else {
             cx.notify();
@@ -1433,23 +1685,6 @@ impl BlockEditor {
         self.handle_press = None;
         self.is_selecting = false;
         cx.notify();
-    }
-
-    /// If a typed character starts a slash-menu trigger, the block + byte offset it started at.
-    /// The original opens the menu when `/` is typed at the start of a block or after whitespace,
-    /// never in a code block.
-    fn slash_trigger_for(&mut self, chars: &str) -> Option<(usize, usize)> {
-        if chars != "/" || self.slash.is_some() || self.block_selection.is_some() {
-            return None;
-        }
-        let caret = self.caret();
-        let block = self.document.block(caret.block)?;
-        if block.block_type == BlockType::Code {
-            return None;
-        }
-        let text = self.document.text_of(caret.block);
-        let before = &text[..caret.offset.min(text.len())];
-        menus::slash_should_open(before).then_some((caret.block, caret.offset))
     }
 
     /// Close every floating menu.
@@ -1638,7 +1873,8 @@ impl BlockEditor {
             }
             "up" | "down" => {
                 let direction = if lower == "up" { -1 } else { 1 };
-                let roots = menus::selection_roots(self.document.blocks(), &ids.iter().cloned().collect());
+                let roots =
+                    menus::selection_roots(self.document.blocks(), &ids.iter().cloned().collect());
                 if self.document.move_block_roots(&roots, direction) {
                     self.after_edit(cx);
                 }
@@ -1681,7 +1917,8 @@ impl BlockEditor {
                     cx.notify();
                     return true;
                 };
-                let Some(next) = menus::next_visible_index(self.document.blocks(), focus, direction)
+                let Some(next) =
+                    menus::next_visible_index(self.document.blocks(), focus, direction)
                 else {
                     return true;
                 };
@@ -1847,17 +2084,24 @@ impl BlockEditor {
                 self.hover_handle = self.document.block(index).map(|block| block.id.clone());
             }
             "wikimenu" => {
-                let found = self.document.blocks().iter().enumerate().find_map(|(index, _block)| {
-                    let text = self.document.text_of_cached(index);
-                    decorate::wiki_spans(&text)
-                        .first()
-                        .map(|span| (index, span.range.start, span.range.end))
-                });
+                let found =
+                    self.document
+                        .blocks()
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, _block)| {
+                            let text = self.document.text_of_cached(index);
+                            decorate::wiki_spans(&text)
+                                .first()
+                                .map(|span| (index, span.range.start, span.range.end))
+                        });
                 let Some((index, start, end)) = found else {
                     return;
                 };
-                self.document
-                    .set_cursor(Cursor::new(index, (start + 2 + argument.len()).min(end)), false);
+                self.document.set_cursor(
+                    Cursor::new(index, (start + 2 + argument.len()).min(end)),
+                    false,
+                );
                 self.open_wiki_menu(index, start);
                 if let Some(menu) = &mut self.wiki_menu {
                     menu.query = argument;
@@ -1865,16 +2109,22 @@ impl BlockEditor {
                 }
             }
             "wikifollow" => {
-                let found = self.document.blocks().iter().enumerate().find_map(|(index, _block)| {
-                    let text = self.document.text_of_cached(index);
-                    decorate::wiki_spans(&text)
-                        .first()
-                        .map(|span| (index, span.range.start))
-                });
+                let found =
+                    self.document
+                        .blocks()
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, _block)| {
+                            let text = self.document.text_of_cached(index);
+                            decorate::wiki_spans(&text)
+                                .first()
+                                .map(|span| (index, span.range.start))
+                        });
                 let Some((index, start)) = found else {
                     return;
                 };
-                self.document.set_cursor(Cursor::new(index, start + 2), false);
+                self.document
+                    .set_cursor(Cursor::new(index, start + 2), false);
                 // Following opens another note, which updates the app entity currently rendering
                 // this editor: defer it to the end of the effect cycle.
                 let weak = cx.entity().downgrade();
@@ -1889,9 +2139,7 @@ impl BlockEditor {
                     .document
                     .blocks()
                     .iter()
-                    .find_map(|block| {
-                        block.image.as_ref().map(|image| image.src.clone())
-                    })
+                    .find_map(|block| block.image.as_ref().map(|image| image.src.clone()))
                     .unwrap_or_else(|| "Attachments/diagram.png".to_string());
                 let anchor = self
                     .document
@@ -1905,9 +2153,15 @@ impl BlockEditor {
                 });
             }
             "image" => {
-                let found = self.document.blocks().iter().enumerate().find_map(|(index, block)| {
-                    (block.block_type == BlockType::Image && block.image.is_some()).then_some(index)
-                });
+                let found = self
+                    .document
+                    .blocks()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, block)| {
+                        (block.block_type == BlockType::Image && block.image.is_some())
+                            .then_some(index)
+                    });
                 let Some(index) = found else {
                     return;
                 };
@@ -1932,11 +2186,14 @@ impl BlockEditor {
                 let Some(index) = found else {
                     return;
                 };
-                let shape = self
-                    .document
-                    .table_data(index)
-                    .map(table::shape)
-                    .unwrap_or(TableShape { rows: 1, columns: 1 });
+                let shape =
+                    self.document
+                        .table_data(index)
+                        .map(table::shape)
+                        .unwrap_or(TableShape {
+                            rows: 1,
+                            columns: 1,
+                        });
                 let (row, column) = argument
                     .split_once('-')
                     .map(|(row, column)| {
@@ -1954,16 +2211,23 @@ impl BlockEditor {
                 self.hover_table = self.document.block(index).map(|block| block.id.clone());
             }
             "linkeditor" => {
-                let found = self.document.blocks().iter().enumerate().find_map(|(index, block)| {
-                    (block.block_type == BlockType::Text
-                        && !self.document.text_of_cached(index).trim().is_empty())
-                    .then_some(index)
-                });
+                let found = self
+                    .document
+                    .blocks()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, block)| {
+                        (block.block_type == BlockType::Text
+                            && !self.document.text_of_cached(index).trim().is_empty())
+                        .then_some(index)
+                    });
                 let Some(index) = found else {
                     return;
                 };
                 let len = self.document.text_of_cached(index).len();
-                let end = self.document.text_of_cached(index)
+                let end = self
+                    .document
+                    .text_of_cached(index)
                     .char_indices()
                     .take(24)
                     .find_map(|(offset, ch)| {
@@ -1977,11 +2241,94 @@ impl BlockEditor {
                 self.document.apply_link("https://example.com");
                 self.open_link_editor(_window, cx);
             }
+            // The harness cannot inject synthetic keystrokes into an unattended macOS session, so
+            // these replay the *real* platform text-input calls (`insertText`/`setMarkedText`, i.e.
+            // the `EntityInputHandler` methods macOS invokes) from a deferred callback, after the
+            // frame: the pipeline under test is the production one (typing, Markdown-as-you-type,
+            // menus, `on_change`/autosave), only the trigger is synthetic.
+            "type" => {
+                let weak = cx.entity().downgrade();
+                let text = argument.clone();
+                _window.defer(cx, move |window, cx| {
+                    let _ = weak.update(cx, |editor, cx| {
+                        let index = editor
+                            .document
+                            .blocks()
+                            .iter()
+                            .enumerate()
+                            .find_map(|(index, block)| {
+                                (block.block_type == BlockType::Text).then_some(index)
+                            })
+                            .unwrap_or(0);
+                        let len = editor.document.text_of_cached(index).len();
+                        editor.document.set_cursor(Cursor::new(index, len), false);
+                        // One `insertText` call per character, exactly as macOS delivers them.
+                        for ch in text.chars() {
+                            editor.replace_text_in_range(None, &ch.to_string(), window, cx);
+                        }
+                    });
+                });
+            }
+            // A composition (`setMarkedText`): the marked range stays underlined until a commit,
+            // which is what the capture should show.
+            "compose" => {
+                let text = if argument.is_empty() {
+                    "にほん".to_string()
+                } else {
+                    argument.clone()
+                };
+                let index = self
+                    .document
+                    .blocks()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, block)| {
+                        (block.block_type == BlockType::Text
+                            && !self.document.text_of_cached(index).trim().is_empty())
+                        .then_some(index)
+                    })
+                    .unwrap_or(0);
+                let len = self.document.text_of_cached(index).len();
+                self.document.set_cursor(Cursor::new(index, len), false);
+                let weak = cx.entity().downgrade();
+                _window.defer(cx, move |window, cx| {
+                    let _ = weak.update(cx, |editor, cx| {
+                        editor.replace_and_mark_text_in_range(None, &text, None, window, cx);
+                    });
+                });
+            }
+            "tablecompose" => {
+                let text = if argument.is_empty() {
+                    "にほん".to_string()
+                } else {
+                    argument.clone()
+                };
+                let found = self
+                    .document
+                    .blocks()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, block)| {
+                        (block.block_type == BlockType::Table).then_some(index)
+                    });
+                let Some(index) = found else {
+                    return;
+                };
+                let pos = CellPos { row: 0, column: 0 };
+                let len = table_cell_plain_text(&self.document, index, pos).len();
+                self.begin_table_edit(index, pos, len, cx);
+                self.hover_table = self.document.block(index).map(|block| block.id.clone());
+                let weak = cx.entity().downgrade();
+                _window.defer(cx, move |window, cx| {
+                    let _ = weak.update(cx, |editor, cx| {
+                        editor.replace_and_mark_text_in_range(None, &text, None, window, cx);
+                    });
+                });
+            }
             "drag" => {
                 let root = clamp_index(argument.parse::<usize>().unwrap_or(2));
                 let target = clamp_index(root + 2);
-                let Some(root_id) = self.document.block(root).map(|block| block.id.clone())
-                else {
+                let Some(root_id) = self.document.block(root).map(|block| block.id.clone()) else {
                     return;
                 };
                 self.select_block(root);
@@ -2104,12 +2451,22 @@ impl BlockEditor {
     // -------------------------------------------------------------------------------------
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // While an IME composition is open the platform owns the keys; let it commit through the
-        // EntityInputHandler methods below.
-        if self.document.marked().is_some() {
+        let keystroke = &event.keystroke;
+        // While an IME composition is open the platform owns every key: Enter commits a candidate,
+        // Tab/arrows walk the candidate window (the original's `isComposing` guards). A focused
+        // table cell keeps its composition range on the cell, so check that too.
+        let composing = self.document.marked().is_some()
+            || self
+                .table_edit
+                .as_ref()
+                .is_some_and(|state| state.marked.is_some());
+        // Printable characters belong to the platform text input context, which turns the key event
+        // into `insertText`/`setMarkedText` → [`EntityInputHandler`]. Consuming the event here to
+        // type the character ourselves would keep the input method from ever seeing the key (so CJK
+        // composition could not start) and would type the character twice if it did.
+        if composing || key_route(keystroke) == KeyRoute::PlatformText {
             return;
         }
-        let keystroke = &event.keystroke;
         let cmd = keystroke.modifiers.platform || keystroke.modifiers.control;
         let alt = keystroke.modifiers.alt;
         let shift = keystroke.modifiers.shift;
@@ -2195,7 +2552,12 @@ impl BlockEditor {
                 if shift {
                     // A soft break: Markdown has no spelling for one inside a paragraph, and a
                     // heading can never hold it, so only code blocks take the keystroke.
-                    if self.document.block(self.caret().block).map(Block::is_editable).unwrap_or(false) {
+                    if self
+                        .document
+                        .block(self.caret().block)
+                        .map(Block::is_editable)
+                        .unwrap_or(false)
+                    {
                         let is_code = self
                             .document
                             .block(self.caret().block)
@@ -2235,7 +2597,10 @@ impl BlockEditor {
                         self.document.insert_text("  ");
                     } else {
                         let text = self.document.text_of(caret.block);
-                        let line_start = text[..caret.offset].rfind('\n').map(|at| at + 1).unwrap_or(0);
+                        let line_start = text[..caret.offset]
+                            .rfind('\n')
+                            .map(|at| at + 1)
+                            .unwrap_or(0);
                         let lead = text[line_start..]
                             .chars()
                             .take_while(|ch| *ch == ' ')
@@ -2253,14 +2618,6 @@ impl BlockEditor {
                     self.document.indent_selection(direction);
                 }
                 self.after_edit(cx);
-            }
-            "space" => {
-                if self.slash.is_none() && self.document.markdown_prefix_on_space() {
-                    self.after_edit(cx);
-                } else if let Some(chars) = keystroke.key_char.as_deref() {
-                    self.document.insert_text(chars);
-                    self.after_edit(cx);
-                }
             }
             "left" => {
                 self.document.move_left(shift);
@@ -2295,29 +2652,10 @@ impl BlockEditor {
                 cx.notify();
             }
             _ => {
-                if let Some(chars) = keystroke.key_char.as_deref() {
-                    if !chars.is_empty() && !chars.chars().all(|ch| ch.is_control()) {
-                        // Typing while a cell is focused edits that cell, not the block's text.
-                        if self.table_edit.is_some() {
-                            self.type_table_cell(chars, cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        let trigger = self.slash_trigger_for(chars);
-                        let wiki_trigger = self.wiki_trigger_for(chars);
-                        self.document.insert_text(chars);
-                        if let Some((block, anchor)) = trigger {
-                            self.open_slash_at(block, anchor, chars.len());
-                        } else if let Some((block, anchor)) = wiki_trigger {
-                            self.open_wiki_menu(block, anchor);
-                        }
-                        self.after_edit(cx);
-                    } else {
-                        return;
-                    }
-                } else {
-                    return;
-                }
+                // Only non-printing keys the editor has no use for reach here (Page Up/Down,
+                // function keys, …). Leave them to the app/platform instead of swallowing them;
+                // printable characters were already returned to the platform input context above.
+                return;
             }
         }
         cx.stop_propagation();
@@ -2576,7 +2914,12 @@ impl BlockEditor {
     // Mouse
     // -------------------------------------------------------------------------------------
 
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus_handle.focus(window);
         let Some(local) = self.local_point(event.position) else {
             return;
@@ -2594,8 +2937,7 @@ impl BlockEditor {
                 return;
             }
             if plus.contains(&local) && self.handle_is_visible(block.index) {
-                let Some(block_id) = self.document.block(block.index).map(|b| b.id.clone())
-                else {
+                let Some(block_id) = self.document.block(block.index).map(|b| b.id.clone()) else {
                     return;
                 };
                 let anchor = MenuAnchor {
@@ -2766,7 +3108,11 @@ impl BlockEditor {
         let Some(block) = layout.block_at_point(local) else {
             return;
         };
-        let Some(block_id) = self.document.block(block.index).map(|block| block.id.clone()) else {
+        let Some(block_id) = self
+            .document
+            .block(block.index)
+            .map(|block| block.id.clone())
+        else {
             return;
         };
         let already_selected = self
@@ -2793,7 +3139,10 @@ impl BlockEditor {
         };
         let id = &block.id;
         self.hover_handle.as_ref() == Some(id)
-            || self.handle_press.as_ref().is_some_and(|press| &press.block_id == id)
+            || self
+                .handle_press
+                .as_ref()
+                .is_some_and(|press| &press.block_id == id)
             || self
                 .block_menu
                 .as_ref()
@@ -2804,7 +3153,12 @@ impl BlockEditor {
                 .is_some_and(|selection| selection.ids.contains(id))
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.handle_press.is_some() || self.drag.is_some() {
             self.handle_pointer_move(event.position, cx);
             return;
@@ -2824,7 +3178,11 @@ impl BlockEditor {
     /// One pointer position update for a handle press / block drag (fed by the element hovers and,
     /// when the pointer is outside the editor, by the window-level listener registered in paint).
     fn handle_pointer_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.handle_press.as_ref().is_some_and(|press| !press.dragging) {
+        if self
+            .handle_press
+            .as_ref()
+            .is_some_and(|press| !press.dragging)
+        {
             self.update_handle_press(position, cx);
             if self.drag.is_none() {
                 return;
@@ -2974,7 +3332,12 @@ impl BlockEditor {
         self.after_edit(cx);
     }
 
-    fn action_move_line_up(&mut self, _: &MoveLineUp, _window: &mut Window, cx: &mut Context<Self>) {
+    fn action_move_line_up(
+        &mut self,
+        _: &MoveLineUp,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.document.move_selection_blocks(-1);
         self.after_edit(cx);
     }
@@ -2989,7 +3352,6 @@ impl BlockEditor {
         self.after_edit(cx);
     }
 }
-
 
 // ---------------------------------------------------------------------------------------------
 // PASS 3: images, wiki links, the ⌘K link card and table cells
@@ -3040,7 +3402,12 @@ impl BlockEditor {
     }
 
     /// Click-to-zoom: open the shared lightbox on an image block's attachment.
-    fn open_image_lightbox(&mut self, block_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_image_lightbox(
+        &mut self,
+        block_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(block) = self.document.block(block_index) else {
             return;
         };
@@ -3078,7 +3445,8 @@ impl BlockEditor {
             TextInput::new(style, cx)
                 .placeholder("Describe this image (alt text)\u{2026}")
                 .on_submit(move |window, cx| {
-                    let _ = submit_editor.update(cx, |editor, cx| editor.commit_alt_edit(window, cx));
+                    let _ =
+                        submit_editor.update(cx, |editor, cx| editor.commit_alt_edit(window, cx));
                 })
                 .on_escape(move |_window, cx| {
                     let _ = escape_editor.update(cx, |editor, cx| {
@@ -3108,7 +3476,11 @@ impl BlockEditor {
         };
         let value = state.input.read(cx).content().trim().to_string();
         if let Some(index) = self.document.block_index(&state.block_id) {
-            if let Some(image) = self.document.block(index).and_then(|block| block.image.clone()) {
+            if let Some(image) = self
+                .document
+                .block(index)
+                .and_then(|block| block.image.clone())
+            {
                 let alt = match value.is_empty() {
                     true => None,
                     false => Some(value),
@@ -3132,7 +3504,11 @@ impl BlockEditor {
         let Some(index) = self.document.block_index(block_id) else {
             return;
         };
-        let Some(image) = self.document.block(index).and_then(|block| block.image.clone()) else {
+        let Some(image) = self
+            .document
+            .block(index)
+            .and_then(|block| block.image.clone())
+        else {
             return;
         };
         let next = image::replaced_image(&image, reference);
@@ -3170,54 +3546,56 @@ impl BlockEditor {
             prompt: Some("Choose an image".into()),
         });
         let this = cx.entity().downgrade();
-        cx.spawn(async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-            let paths = match receiver.await {
-                Ok(Ok(Some(paths))) => paths,
-                _ => return,
-            };
-            let store = store.clone();
-            let stored = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut out: Vec<String> = Vec::new();
-                    for path in paths {
-                        if !image::is_image_path(&path) {
-                            continue;
+        cx.spawn(
+            async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                let paths = match receiver.await {
+                    Ok(Ok(Some(paths))) => paths,
+                    _ => return,
+                };
+                let store = store.clone();
+                let stored = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut out: Vec<String> = Vec::new();
+                        for path in paths {
+                            if !image::is_image_path(&path) {
+                                continue;
+                            }
+                            let Ok(bytes) = std::fs::read(&path) else {
+                                continue;
+                            };
+                            let data = gn_core::types::AttachmentData {
+                                name: image::attachment_name(&path),
+                                bytes,
+                            };
+                            if let Ok(reference) = store.write_attachment(data) {
+                                out.push(reference);
+                            }
                         }
-                        let Ok(bytes) = std::fs::read(&path) else {
-                            continue;
-                        };
-                        let data = gn_core::types::AttachmentData {
-                            name: image::attachment_name(&path),
-                            bytes,
-                        };
-                        if let Ok(reference) = store.write_attachment(data) {
-                            out.push(reference);
-                        }
-                    }
-                    out
-                })
-                .await;
-            if stored.is_empty() {
-                return;
-            }
-            let _ = this.update(cx, |editor, cx| match purpose {
-                ImagePick::Insert {
-                    anchor,
-                    remove_anchor,
-                } => editor.insert_images_after(
-                    anchor.as_deref(),
-                    remove_anchor.as_deref(),
-                    stored,
-                    cx,
-                ),
-                ImagePick::Replace { block_id } => {
-                    if let Some(reference) = stored.first() {
-                        editor.replace_image_source(&block_id, reference, cx);
-                    }
+                        out
+                    })
+                    .await;
+                if stored.is_empty() {
+                    return;
                 }
-            });
-        })
+                let _ = this.update(cx, |editor, cx| match purpose {
+                    ImagePick::Insert {
+                        anchor,
+                        remove_anchor,
+                    } => editor.insert_images_after(
+                        anchor.as_deref(),
+                        remove_anchor.as_deref(),
+                        stored,
+                        cx,
+                    ),
+                    ImagePick::Replace { block_id } => {
+                        if let Some(reference) = stored.first() {
+                            editor.replace_image_source(&block_id, reference, cx);
+                        }
+                    }
+                });
+            },
+        )
         .detach();
     }
 
@@ -3306,18 +3684,20 @@ impl BlockEditor {
         };
         let anchor = self.caret_block().map(|(_, id)| id);
         let this = cx.entity().downgrade();
-        cx.spawn(async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-            let stored = cx
-                .background_executor()
-                .spawn(async move { store.write_attachment(data).ok() })
-                .await;
-            let Some(reference) = stored else {
-                return;
-            };
-            let _ = this.update(cx, |editor, cx| {
-                editor.insert_images_after(anchor.as_deref(), None, vec![reference], cx);
-            });
-        })
+        cx.spawn(
+            async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                let stored = cx
+                    .background_executor()
+                    .spawn(async move { store.write_attachment(data).ok() })
+                    .await;
+                let Some(reference) = stored else {
+                    return;
+                };
+                let _ = this.update(cx, |editor, cx| {
+                    editor.insert_images_after(anchor.as_deref(), None, vec![reference], cx);
+                });
+            },
+        )
         .detach();
         true
     }
@@ -3345,34 +3725,36 @@ impl BlockEditor {
             .or_else(|| Some(self.caret().block))
             .and_then(|index| self.document.block(index).map(|block| block.id.clone()));
         let this = cx.entity().downgrade();
-        cx.spawn(async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-            let store = store.clone();
-            let stored = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut out: Vec<String> = Vec::new();
-                    for path in images {
-                        let Ok(bytes) = std::fs::read(&path) else {
-                            continue;
-                        };
-                        let data = gn_core::types::AttachmentData {
-                            name: image::attachment_name(&path),
-                            bytes,
-                        };
-                        if let Ok(reference) = store.write_attachment(data) {
-                            out.push(reference);
+        cx.spawn(
+            async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                let store = store.clone();
+                let stored = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut out: Vec<String> = Vec::new();
+                        for path in images {
+                            let Ok(bytes) = std::fs::read(&path) else {
+                                continue;
+                            };
+                            let data = gn_core::types::AttachmentData {
+                                name: image::attachment_name(&path),
+                                bytes,
+                            };
+                            if let Ok(reference) = store.write_attachment(data) {
+                                out.push(reference);
+                            }
                         }
-                    }
-                    out
-                })
-                .await;
-            if stored.is_empty() {
-                return;
-            }
-            let _ = this.update(cx, |editor, cx| {
-                editor.insert_images_after(anchor.as_deref(), None, stored, cx)
-            });
-        })
+                        out
+                    })
+                    .await;
+                if stored.is_empty() {
+                    return;
+                }
+                let _ = this.update(cx, |editor, cx| {
+                    editor.insert_images_after(anchor.as_deref(), None, stored, cx)
+                });
+            },
+        )
         .detach();
     }
 
@@ -3465,21 +3847,6 @@ impl BlockEditor {
         }
     }
 
-    /// Return the `[[` trigger that a just-typed character completed, if any.
-    fn wiki_trigger_for(&mut self, chars: &str) -> Option<(usize, usize)> {
-        if chars != "[" || self.wiki_menu.is_some() || self.slash.is_some() || self.block_selection.is_some() {
-            return None;
-        }
-        let caret = self.caret();
-        let block = self.document.block(caret.block)?;
-        if block.block_type == BlockType::Code {
-            return None;
-        }
-        let text = self.document.text_of(caret.block);
-        let anchor = wiki::trigger_anchor(&text, caret.offset, false)?;
-        Some((caret.block, anchor))
-    }
-
     /// Apply the highlighted `[[` row: replace exactly `[[` + query with `[[target]]`.
     fn apply_wiki_item(&mut self, item: WikiSuggestItem, cx: &mut Context<Self>) {
         let Some(state) = self.wiki_menu.take() else {
@@ -3508,14 +3875,18 @@ impl BlockEditor {
             &literal,
         );
         let caret_at = start + literal.len();
-        self.document.set_cursor(Cursor::new(index, caret_at), false);
+        self.document
+            .set_cursor(Cursor::new(index, caret_at), false);
         self.after_edit(cx);
     }
 
     fn apply_active_wiki_item(&mut self, cx: &mut Context<Self>) {
         let items = self.wiki_items();
         let active = self.wiki_menu.as_ref().map(|menu| menu.active).unwrap_or(0);
-        if let Some(item) = items.get(active.min(items.len().saturating_sub(1))).cloned() {
+        if let Some(item) = items
+            .get(active.min(items.len().saturating_sub(1)))
+            .cloned()
+        {
             self.apply_wiki_item(item, cx);
         } else {
             self.wiki_menu = None;
@@ -3594,10 +3965,12 @@ impl BlockEditor {
             TextInput::new(style, cx)
                 .placeholder("Paste link")
                 .on_submit(move |window, cx| {
-                    let _ = submit_editor.update(cx, |editor, cx| editor.save_link_card(window, cx));
+                    let _ =
+                        submit_editor.update(cx, |editor, cx| editor.save_link_card(window, cx));
                 })
                 .on_escape(move |window, cx| {
-                    let _ = escape_editor.update(cx, |editor, cx| editor.cancel_link_card(window, cx));
+                    let _ =
+                        escape_editor.update(cx, |editor, cx| editor.cancel_link_card(window, cx));
                 })
         });
         let existing = href.is_some();
@@ -3635,7 +4008,9 @@ impl BlockEditor {
             return;
         };
         let changed = match state.existing {
-            true => self.document.set_link_range(index, state.range.clone(), href.as_deref()),
+            true => self
+                .document
+                .set_link_range(index, state.range.clone(), href.as_deref()),
             false => match &href {
                 Some(href) => self.document.apply_link(href),
                 // An empty field on a fresh selection leaves the text unlinked.
@@ -3667,7 +4042,9 @@ impl BlockEditor {
             cx.notify();
             return;
         };
-        let changed = self.document.set_link_range(index, state.range.clone(), None);
+        let changed = self
+            .document
+            .set_link_range(index, state.range.clone(), None);
         self.document
             .set_cursor(Cursor::new(index, state.range.start), false);
         if changed {
@@ -3700,14 +4077,17 @@ impl BlockEditor {
 
     /// The plain text of the focused cell.
     fn table_cell_text(&self, index: usize, pos: CellPos) -> String {
-        self.document
-            .table_data(index)
-            .map(|data| crate::ui::inline::InlineDoc::parse(table::cell_html(data, pos)).text())
-            .unwrap_or_default()
+        table_cell_plain_text(&self.document, index, pos)
     }
 
     /// Start (or move) cell editing at `pos`.
-    fn begin_table_edit(&mut self, index: usize, pos: CellPos, cursor: usize, cx: &mut Context<Self>) {
+    fn begin_table_edit(
+        &mut self,
+        index: usize,
+        pos: CellPos,
+        cursor: usize,
+        cx: &mut Context<Self>,
+    ) {
         let Some(block) = self.document.block(index) else {
             return;
         };
@@ -3716,7 +4096,10 @@ impl BlockEditor {
             .document
             .table_data(index)
             .map(table::shape)
-            .unwrap_or(TableShape { rows: 1, columns: 1 });
+            .unwrap_or(TableShape {
+                rows: 1,
+                columns: 1,
+            });
         let pos = CellPos {
             row: pos.row.min(shape.rows.saturating_sub(1)),
             column: pos.column.min(shape.columns.saturating_sub(1)),
@@ -3726,6 +4109,7 @@ impl BlockEditor {
             block_id,
             pos,
             cursor: cursor.min(len),
+            marked: None,
         });
         self.document.set_cursor(Cursor::new(index, 0), false);
         self.block_selection = None;
@@ -3745,7 +4129,13 @@ impl BlockEditor {
     }
 
     /// Move the cell caret to another cell, keeping the edit alive.
-    fn focus_table_cell(&mut self, index: usize, pos: CellPos, edge: TableFocusEdge, cx: &mut Context<Self>) {
+    fn focus_table_cell(
+        &mut self,
+        index: usize,
+        pos: CellPos,
+        edge: TableFocusEdge,
+        cx: &mut Context<Self>,
+    ) {
         let len = self.table_cell_text(index, pos).len();
         let cursor = match edge {
             TableFocusEdge::Start => 0,
@@ -3789,6 +4179,8 @@ impl BlockEditor {
             };
             if let Some(state) = &mut editor.table_edit {
                 state.cursor = cursor.min(len);
+                // Moving the cell caret ends any composition the input method left marked.
+                state.marked = None;
             }
             cx.notify();
         };
@@ -3896,10 +4288,6 @@ impl BlockEditor {
                 }
                 true
             }
-            "space" => {
-                self.type_table_cell(" ", cx);
-                true
-            }
             "backspace" => {
                 if caret == 0 {
                     return true;
@@ -3929,12 +4317,13 @@ impl BlockEditor {
         let Some(index) = self.table_edit_index() else {
             return;
         };
-        if let Some(next) = self
-            .document
-            .insert_table_cell_text(index, state.pos, state.cursor, text)
+        if let Some(next) =
+            self.document
+                .insert_table_cell_text(index, state.pos, state.cursor, text)
         {
             if let Some(state) = &mut self.table_edit {
                 state.cursor = next;
+                state.marked = None;
             }
             self.after_edit(cx);
         }
@@ -3974,7 +4363,10 @@ impl BlockEditor {
                     if focused {
                         self.begin_table_edit(
                             index,
-                            CellPos { row, column: pos.column },
+                            CellPos {
+                                row,
+                                column: pos.column,
+                            },
                             0,
                             cx,
                         );
@@ -3988,7 +4380,10 @@ impl BlockEditor {
                     if focused {
                         self.begin_table_edit(
                             index,
-                            CellPos { row: pos.row, column },
+                            CellPos {
+                                row: pos.row,
+                                column,
+                            },
                             0,
                             cx,
                         );
@@ -4027,8 +4422,42 @@ impl Focusable for BlockEditor {
 // ---------------------------------------------------------------------------------------------
 // IME / text input
 // ---------------------------------------------------------------------------------------------
+//
+// Everything the platform input context needs. `text_for_range`/`selected_text_range`/`bounds_for_range`
+// present the *virtual* document (blocks joined by newlines, UTF-16 offsets); while a table cell is
+// focused the same methods present that cell's text instead, because the cell editor is the surface
+// the input method is typing into. The replacement methods own all document mutation: the keyboard
+// handler never types a printable character (see [`key_route`]), so every typed character, dead-key
+// sequence and IME candidate flows through the functions at the top of this file.
 
 impl BlockEditor {
+    /// The focused table cell: its block index plus a copy of the caret/composition state.
+    fn table_edit_context(&self) -> Option<(usize, TableEditState)> {
+        let state = self.table_edit.clone()?;
+        let index = state.block_index(&self.document)?;
+        Some((index, state))
+    }
+
+    /// Route a platform text edit into the focused table cell. Returns whether the cell was edited.
+    fn table_cell_ime_edit(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        text: &str,
+        mark: bool,
+        selected_utf16: Option<std::ops::Range<usize>>,
+    ) -> bool {
+        let Some(state) = self.table_edit.as_mut() else {
+            return false;
+        };
+        replace_table_cell_ime(
+            &mut self.document,
+            state,
+            range_utf16,
+            text,
+            mark,
+            selected_utf16,
+        )
+    }
 }
 
 impl EntityInputHandler for BlockEditor {
@@ -4039,11 +4468,16 @@ impl EntityInputHandler for BlockEditor {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
+        if let Some((index, state)) = self.table_edit_context() {
+            let text = self.table_cell_text(index, state.pos);
+            let start = document::utf16_to_utf8(&text, range_utf16.start);
+            let end = document::utf16_to_utf8(&text, range_utf16.end).max(start);
+            actual_range.replace(utf8_to_utf16(&text, start)..utf8_to_utf16(&text, end));
+            return Some(text[start..end].to_string());
+        }
         let start = self.document.cursor_from_global(range_utf16.start);
         let end = self.document.cursor_from_global(range_utf16.end);
-        actual_range.replace(
-            self.document.global_offset(start)..self.document.global_offset(end),
-        );
+        actual_range.replace(self.document.global_offset(start)..self.document.global_offset(end));
         Some(self.document.text_between(start, end))
     }
 
@@ -4053,6 +4487,14 @@ impl EntityInputHandler for BlockEditor {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        if let Some((index, state)) = self.table_edit_context() {
+            let text = self.table_cell_text(index, state.pos);
+            let caret = utf8_to_utf16(&text, state.cursor.min(text.len()));
+            return Some(UTF16Selection {
+                range: caret..caret,
+                reversed: false,
+            });
+        }
         let selection = self.document.selection();
         let (start, end) = selection.normalized();
         let range = self.document.global_offset(start)..self.document.global_offset(end);
@@ -4067,6 +4509,12 @@ impl EntityInputHandler for BlockEditor {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<std::ops::Range<usize>> {
+        if let Some(state) = &self.table_edit {
+            let index = state.block_index(&self.document)?;
+            let text = table_cell_plain_text(&self.document, index, state.pos);
+            let marked = state.marked.as_ref()?;
+            return Some(utf8_to_utf16(&text, marked.start)..utf8_to_utf16(&text, marked.end));
+        }
         let marked = self.document.marked()?;
         let start = Cursor::new(marked.block, marked.range.start);
         let end = Cursor::new(marked.block, marked.range.end);
@@ -4074,7 +4522,10 @@ impl EntityInputHandler for BlockEditor {
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.document.unmark();
+        if let Some(state) = &mut self.table_edit {
+            state.marked = None;
+        }
+        ime_unmark(&mut self.document);
         cx.notify();
     }
 
@@ -4085,14 +4536,30 @@ impl EntityInputHandler for BlockEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(range) = range_utf16 {
-            let start = self.document.cursor_from_global(range.start);
-            let end = self.document.cursor_from_global(range.end);
-            self.document.replace_text_range(start, end, text);
-        } else if self.document.marked().is_some() {
-            self.document.unmark_selection_replace(text);
-        } else {
-            self.document.insert_text(text);
+        if self.table_edit.is_some() {
+            if self.table_cell_ime_edit(range_utf16, text, false, None) {
+                self.after_edit(cx);
+            }
+            return;
+        }
+        // An explicit replacement range or a composition commit edits the marked range directly;
+        // anything else is a plain character and runs the Markdown/menu funnel.
+        if ime_replace_explicit(&mut self.document, range_utf16, text) {
+            self.after_edit(cx);
+            return;
+        }
+        let typed = type_platform_text(
+            &mut self.document,
+            text,
+            self.slash.is_some(),
+            self.wiki_menu.is_some(),
+            self.block_selection.is_some(),
+        );
+        if let Some(anchor) = typed.slash {
+            let block = self.document.caret().block;
+            self.open_slash_at(block, anchor, 1);
+        } else if let Some((block, anchor)) = typed.wiki {
+            self.open_wiki_menu(block, anchor);
         }
         self.after_edit(cx);
     }
@@ -4105,26 +4572,21 @@ impl EntityInputHandler for BlockEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (start, end) = match range_utf16 {
-            Some(range) => (
-                self.document.cursor_from_global(range.start),
-                self.document.cursor_from_global(range.end),
-            ),
-            None => match self.document.marked() {
-                Some(marked) => (
-                    Cursor::new(marked.block, marked.range.start),
-                    Cursor::new(marked.block, marked.range.end),
-                ),
-                None => {
-                    let selection = self.document.selection().normalized();
-                    (selection.0, selection.1)
-                }
-            },
-        };
-        let selected = new_selected_range_utf16.map(|range| {
-            document::utf16_to_utf8(new_text, range.start)..document::utf16_to_utf8(new_text, range.end)
-        });
-        self.document.replace_marked(start, end, new_text, selected);
+        if self.table_edit.is_some() {
+            if self.table_cell_ime_edit(range_utf16, new_text, true, new_selected_range_utf16) {
+                self.after_edit(cx);
+            }
+            return;
+        }
+        // Composition text is provisional: it edits the document and is underlined, but it never
+        // runs Markdown-as-you-type or the menu triggers (the original's `isComposing` guards), and
+        // one composition is one undo step (see `EditorDocument::replace_marked`).
+        ime_replace_marked(
+            &mut self.document,
+            range_utf16,
+            new_text,
+            new_selected_range_utf16,
+        );
         self.after_edit(cx);
     }
 
@@ -4136,6 +4598,17 @@ impl EntityInputHandler for BlockEditor {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.layout.clone()?;
+        if let Some((index, state)) = self.table_edit_context() {
+            let block = layout.block(index)?;
+            let caret = layout.table_caret_rect(block, state.pos, state.cursor)?;
+            return Some(Bounds::new(
+                Point::new(
+                    element_bounds.left() + caret.left(),
+                    element_bounds.top() + caret.top(),
+                ),
+                size(caret.size.width.max(px(2.0)), caret.size.height),
+            ));
+        }
         let cursor = self.document.cursor_from_global(range_utf16.start);
         let caret = layout.caret_rect(cursor)?;
         Some(Bounds::new(
@@ -4154,6 +4627,17 @@ impl EntityInputHandler for BlockEditor {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let local = self.local_point(point)?;
+        if let Some((index, state)) = self.table_edit_context() {
+            let layout = self.layout.as_ref()?;
+            let hit = layout.table_cell_at(local)?;
+            if hit.block != index || hit.pos != state.pos {
+                return None;
+            }
+            let block = layout.block(index)?;
+            let offset = layout.table_cell_offset(block, state.pos, local);
+            let text = self.table_cell_text(index, state.pos);
+            return Some(utf8_to_utf16(&text, offset));
+        }
         let layout = self.layout.as_ref()?;
         let cursor = layout.point_to_cursor(local);
         Some(self.document.global_offset(cursor))
@@ -4374,22 +4858,23 @@ impl Element for DocumentElement {
         let measure_slot = slot.clone();
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
-        let layout_id = window.request_measured_layout(style, move |known, available, window, cx| {
-            let width = known
-                .width
-                .or(match available.width {
-                    gpui::AvailableSpace::Definite(width) => Some(width),
-                    _ => None,
-                })
-                .unwrap_or_else(|| px(700.0));
-            let layout = editor.update(cx, |editor, cx| {
-                let focused = editor.focus_handle.is_focused(window);
-                let caret = focused.then(|| editor.document.caret());
-                editor.measure_document(width, caret, window, cx)
+        let layout_id =
+            window.request_measured_layout(style, move |known, available, window, cx| {
+                let width = known
+                    .width
+                    .or(match available.width {
+                        gpui::AvailableSpace::Definite(width) => Some(width),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| px(700.0));
+                let layout = editor.update(cx, |editor, cx| {
+                    let focused = editor.focus_handle.is_focused(window);
+                    let caret = focused.then(|| editor.document.caret());
+                    editor.measure_document(width, caret, window, cx)
+                });
+                *measure_slot.borrow_mut() = Some(layout.clone());
+                size(width, layout.height)
             });
-            *measure_slot.borrow_mut() = Some(layout.clone());
-            size(width, layout.height)
-        });
         (layout_id, slot)
     }
 
@@ -4426,7 +4911,20 @@ impl Element for DocumentElement {
             return;
         };
         // The IME's window: tell the platform this whole surface is the text input.
-        let (focus_handle, options, caret, selected, dragging, handle_block, hovered, needs_pointer_tracking, image_store, hovered_image, focused_cell) = {
+        let (
+            focus_handle,
+            options,
+            caret,
+            selected,
+            dragging,
+            handle_block,
+            hovered,
+            needs_pointer_tracking,
+            image_store,
+            hovered_image,
+            focused_cell,
+            cell_marked,
+        ) = {
             let editor = self.editor.read(cx);
             let focused = editor.focus_handle.is_focused(window);
             let selected = editor.block_selection_indices();
@@ -4455,8 +4953,9 @@ impl Element for DocumentElement {
             let handle_block = editor.handle_block();
             // A focused table cell paints its own caret; the block-level one would sit at the
             // table's corner.
-            let caret = (focused && editor.block_selection.is_none() && editor.table_edit.is_none())
-                .then_some(editor.document.caret());
+            let caret =
+                (focused && editor.block_selection.is_none() && editor.table_edit.is_none())
+                    .then_some(editor.document.caret());
             let needs_pointer_tracking = editor.slash.is_some()
                 || editor.block_menu.is_some()
                 || editor.wiki_menu.is_some()
@@ -4475,6 +4974,15 @@ impl Element for DocumentElement {
                     .block_index(&state.block_id)
                     .map(|index| (index, state.pos, state.cursor))
             });
+            // A cell composition is marked on the cell state; the cell runs are shaped by
+            // `layout`, so its underline is painted on top below.
+            let cell_marked = editor.table_edit.as_ref().and_then(|state| {
+                let marked = state.marked.clone()?;
+                editor
+                    .document
+                    .block_index(&state.block_id)
+                    .map(|index| (index, state.pos, marked))
+            });
             (
                 editor.focus_handle.clone(),
                 editor.options.clone(),
@@ -4487,6 +4995,7 @@ impl Element for DocumentElement {
                 image_store,
                 hovered_image,
                 focused_cell,
+                cell_marked,
             )
         };
         window.handle_input(
@@ -4514,9 +5023,55 @@ impl Element for DocumentElement {
             focused_cell,
         };
         paint_document(&layout, &options, &chrome, bounds.origin, window, cx);
+        if let Some((index, pos, marked)) = cell_marked {
+            paint_cell_composition(
+                &layout,
+                index,
+                pos,
+                &marked,
+                bounds.origin,
+                &options,
+                window,
+            );
+        }
     }
 }
 
+/// Paint the provisional composition text inside a focused table cell.
+///
+/// Block-level marked text is underlined by `layout::inline_runs`; a table cell's runs are shaped by
+/// `layout::layout_table` without a marked range, so this draws the same 1px text-coloured underline
+/// over the already-painted cell instead.
+fn paint_cell_composition(
+    layout: &DocLayout,
+    index: usize,
+    pos: CellPos,
+    marked: &std::ops::Range<usize>,
+    origin: Point<Pixels>,
+    options: &BlockEditorOptions,
+    window: &mut Window,
+) {
+    let Some(block) = layout.block(index) else {
+        return;
+    };
+    let (Some(start), Some(end)) = (
+        layout.table_caret_rect(block, pos, marked.start),
+        layout.table_caret_rect(block, pos, marked.end),
+    ) else {
+        return;
+    };
+    let left = start.left().min(end.left());
+    let right = start.right().max(end.right());
+    if right <= left {
+        return;
+    }
+    let bottom = start.bottom();
+    let underline = Bounds::from_corners(
+        point(origin.x + left, origin.y + bottom - px(1.0)),
+        point(origin.x + right, origin.y + bottom),
+    );
+    window.paint_quad(fill(underline, options.text_1));
+}
 
 impl BlockEditor {
     // ── Command surface for the app's editor toolbar ───────────────────────────────────────────
@@ -4530,7 +5085,11 @@ impl BlockEditor {
     }
 
     /// Turn the caret's block (or the selection's blocks) into `block_type`.
-    pub fn set_block_type_command(&mut self, block_type: gn_core::block_model::BlockType, cx: &mut Context<Self>) {
+    pub fn set_block_type_command(
+        &mut self,
+        block_type: gn_core::block_model::BlockType,
+        cx: &mut Context<Self>,
+    ) {
         self.document.set_block_type(block_type);
         self.after_edit(cx);
     }
@@ -4548,5 +5107,398 @@ impl BlockEditor {
     /// Open the ⌘K link card for the selection / caret (the toolbar's link button).
     pub fn open_link_card_command(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.open_link_editor(window, cx)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tests: the platform text-input pipeline without a window
+// ---------------------------------------------------------------------------------------------
+//
+// `EntityInputHandler` takes a `Window`, which a unit test cannot build. Everything the handler
+// does to the document lives in the plain functions above (`ime_replace_explicit`,
+// `ime_replace_marked`, `ime_unmark`, `type_platform_text`, `replace_table_cell_ime`, `key_route`),
+// so these tests drive the exact call sequence macOS produces — `setMarkedText` candidates,
+// `insertText` commit, `unmarkText`, and the printable-key routing — against a real
+// `EditorDocument`.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gn_core::block_model::{TableData, new_block};
+
+    fn text_block(id: &str, text: &str) -> Block {
+        let mut block = new_block(BlockType::Text, text);
+        block.id = id.to_string();
+        block
+    }
+
+    fn document_with(text: &str) -> EditorDocument {
+        EditorDocument::new(vec![text_block("block-1", text)])
+    }
+
+    fn compose(document: &mut EditorDocument, caret: usize, text: &str) {
+        document.set_cursor(Cursor::new(0, caret), false);
+        ime_replace_marked(document, None, text, None);
+    }
+
+    fn table_document() -> EditorDocument {
+        let mut block = new_block(BlockType::Table, "");
+        block.id = "table-1".to_string();
+        block.table = Some(TableData {
+            cells: vec![vec!["ab".to_string(), "cd".to_string()]],
+            header_row: Some(false),
+            header_column: Some(false),
+            align: None,
+            widths: None,
+            pad: None,
+        });
+        EditorDocument::new(vec![block])
+    }
+
+    fn cell_state(cursor: usize) -> TableEditState {
+        TableEditState {
+            block_id: "table-1".to_string(),
+            pos: CellPos { row: 0, column: 0 },
+            cursor,
+            marked: None,
+        }
+    }
+
+    fn keystroke(key: &str, key_char: Option<&str>, modifiers: gpui::Modifiers) -> Keystroke {
+        Keystroke {
+            modifiers,
+            key: key.to_string(),
+            key_char: key_char.map(str::to_string),
+        }
+    }
+
+    // ----- composition (setMarkedText → insertText commit) ---------------------------------
+
+    #[test]
+    fn composition_marks_candidates_then_commits_as_one_undo_step() {
+        let mut doc = document_with("ab");
+        doc.set_cursor(Cursor::new(0, 2), false);
+
+        // setMarkedText("に"): provisional text appears and is marked.
+        ime_replace_marked(&mut doc, None, "に", None);
+        assert_eq!(doc.text_of(0), "abに");
+        assert_eq!(
+            doc.marked()
+                .map(|marked| (marked.block, marked.range.clone())),
+            Some((0, 2..5))
+        );
+
+        // setMarkedText("にほ"): the input method replaces its own marked range.
+        ime_replace_marked(&mut doc, None, "にほ", None);
+        assert_eq!(doc.text_of(0), "abにほ");
+        let marked = doc.marked().expect("still composing");
+        let utf16 = doc.global_offset(Cursor::new(marked.block, marked.range.start))
+            ..doc.global_offset(Cursor::new(marked.block, marked.range.end));
+        // The candidate window speaks UTF-16: "にほ" is one unit per kana.
+        assert_eq!(utf16, 2..4);
+
+        // insertText with no range: the composition commits as ordinary text.
+        assert!(ime_replace_explicit(&mut doc, None, "日本"));
+        assert_eq!(doc.text_of(0), "ab日本");
+        assert!(doc.marked().is_none());
+
+        // One snapshot for the whole composition: undo removes the committed text in one step and
+        // there is no per-candidate history left over.
+        assert!(doc.undo());
+        assert_eq!(doc.text_of(0), "ab");
+        assert!(!doc.undo());
+    }
+
+    #[test]
+    fn composition_puts_the_caret_inside_the_candidate_selection() {
+        let mut doc = document_with("ab");
+        doc.set_cursor(Cursor::new(0, 2), false);
+        // IMEs report a selected range (UTF-16) inside the candidate text; the caret follows it —
+        // byte offset 5 is after "ab" + the 3-byte "に".
+        ime_replace_marked(&mut doc, None, "にほん", Some(1..2));
+        assert_eq!(doc.text_of(0), "abにほん");
+        assert_eq!(doc.selection().focus, Cursor::new(0, 5));
+        assert_eq!(doc.selection().anchor, Cursor::new(0, 5));
+    }
+
+    #[test]
+    fn unmark_ends_the_composition_without_changing_the_text() {
+        let mut doc = document_with("ab");
+        compose(&mut doc, 2, "に");
+        assert!(doc.marked().is_some());
+
+        ime_unmark(&mut doc);
+        assert!(doc.marked().is_none());
+        assert_eq!(doc.text_of(0), "abに");
+
+        // Plain typing continues from the composition's caret.
+        type_platform_text(&mut doc, "x", false, false, false);
+        assert_eq!(doc.text_of(0), "abにx");
+    }
+
+    #[test]
+    fn composed_text_never_runs_markdown_as_you_type() {
+        // The original test: typing a complete Markdown prefix while composing must not rewrite
+        // the block until the composition ends (and the commit itself is just text).
+        let mut doc = document_with("");
+        doc.set_cursor(Cursor::new(0, 0), false);
+        for candidate in ["-", "--", "---"] {
+            ime_replace_marked(&mut doc, None, candidate, None);
+        }
+        assert_eq!(doc.text_of(0), "---");
+        assert_eq!(
+            doc.block(0).map(|block| block.block_type),
+            Some(BlockType::Text)
+        );
+
+        assert!(ime_replace_explicit(&mut doc, None, "---"));
+        assert_eq!(
+            doc.block(0).map(|block| block.block_type),
+            Some(BlockType::Text)
+        );
+        assert_eq!(doc.text_of(0), "---");
+
+        assert!(doc.undo());
+        assert_eq!(doc.text_of(0), "");
+    }
+
+    // ----- the plain insertText funnel -----------------------------------------------------
+
+    #[test]
+    fn a_platform_inserted_space_completes_a_markdown_prefix() {
+        let mut doc = document_with("");
+        doc.set_cursor(Cursor::new(0, 0), false);
+        let typed = type_platform_text(&mut doc, "#", false, false, false);
+        assert_eq!(typed, TypedText::default());
+        assert_eq!(doc.text_of(0), "#");
+
+        // The space that completes `# ` converts the block and is swallowed, exactly as the old
+        // raw-key path did.
+        let typed = type_platform_text(&mut doc, " ", false, false, false);
+        assert!(typed.converted);
+        assert_eq!(doc.text_of(0), "");
+        assert_eq!(
+            doc.block(0).map(|block| block.block_type),
+            Some(BlockType::Heading1)
+        );
+
+        // The conversion is one undo step.
+        assert!(doc.undo());
+        assert_eq!(
+            doc.block(0).map(|block| block.block_type),
+            Some(BlockType::Text)
+        );
+        assert_eq!(doc.text_of(0), "#");
+    }
+
+    #[test]
+    fn a_space_while_the_slash_menu_is_open_stays_literal() {
+        let mut doc = document_with("");
+        doc.set_cursor(Cursor::new(0, 0), false);
+        type_platform_text(&mut doc, "#", false, false, false);
+        let typed = type_platform_text(&mut doc, " ", true, false, false);
+        assert!(!typed.converted);
+        assert_eq!(doc.text_of(0), "# ");
+    }
+
+    #[test]
+    fn the_plain_funnel_opens_the_slash_menu_at_a_line_start_or_after_whitespace() {
+        let mut doc = document_with("");
+        doc.set_cursor(Cursor::new(0, 0), false);
+        let typed = type_platform_text(&mut doc, "/", false, false, false);
+        assert_eq!(typed.slash, Some(0));
+        assert_eq!(doc.text_of(0), "/");
+
+        let mut doc = document_with("hello ");
+        doc.set_cursor(Cursor::new(0, 6), false);
+        assert_eq!(
+            type_platform_text(&mut doc, "/", false, false, false).slash,
+            Some(6)
+        );
+
+        // Mid-word `/` is ordinary text.
+        let mut doc = document_with("hello");
+        doc.set_cursor(Cursor::new(0, 5), false);
+        assert_eq!(
+            type_platform_text(&mut doc, "/", false, false, false).slash,
+            None
+        );
+
+        // Never in a code block.
+        let mut code = new_block(BlockType::Code, "");
+        code.id = "code-1".to_string();
+        let mut doc = EditorDocument::new(vec![code]);
+        doc.set_cursor(Cursor::new(0, 0), false);
+        assert_eq!(
+            type_platform_text(&mut doc, "/", false, false, false).slash,
+            None
+        );
+    }
+
+    #[test]
+    fn the_second_bracket_completes_the_wiki_picker_trigger() {
+        // The original opens the picker from its `input` handler, i.e. after the second `[` has
+        // landed; the old key path checked before inserting the character and never fired.
+        let mut doc = document_with("");
+        doc.set_cursor(Cursor::new(0, 0), false);
+        let typed = type_platform_text(&mut doc, "[", false, false, false);
+        assert_eq!(typed.wiki, None);
+        let typed = type_platform_text(&mut doc, "[", false, false, false);
+        assert_eq!(typed.wiki, Some((0, 0)));
+        assert_eq!(doc.text_of(0), "[[");
+
+        // Never in a code block.
+        let mut code = new_block(BlockType::Code, "");
+        code.id = "code-1".to_string();
+        let mut doc = EditorDocument::new(vec![code]);
+        doc.set_cursor(Cursor::new(0, 0), false);
+        type_platform_text(&mut doc, "[", false, false, false);
+        assert_eq!(
+            type_platform_text(&mut doc, "[", false, false, false).wiki,
+            None
+        );
+    }
+
+    #[test]
+    fn marked_ranges_render_as_an_underlined_run() {
+        // The document marks the composition range; the shaping layer is what turns it into the
+        // 1px underline the source editor also draws. Assert the run the painter receives carries
+        // exactly the marked bytes (and that the run lengths still cover the text).
+        let doc = crate::ui::inline::InlineDoc::parse("plain にほん");
+        let options = BlockEditorOptions::default();
+        let style = layout::RunStyle {
+            base_color: options.text_1,
+            weight: gpui::FontWeight::NORMAL,
+            mono: false,
+            italic: false,
+            strike: false,
+            dim: false,
+            selection: None,
+            marked: Some((6, 15)),
+        };
+        let (text, runs) = layout::inline_runs(&doc, &options, &style);
+        assert_eq!(text.as_ref(), "plain にほん");
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+        let underlined: Vec<(usize, usize)> = {
+            let mut offset = 0usize;
+            runs.iter()
+                .filter_map(|run| {
+                    let start = offset;
+                    offset += run.len;
+                    run.underline.is_some().then_some((start, offset))
+                })
+                .collect()
+        };
+        assert_eq!(underlined, vec![(6, 15)]);
+    }
+
+    // ----- keyboard routing (the double-insert guard) -------------------------------------
+
+    #[test]
+    fn printable_keys_belong_to_the_platform_and_are_typed_exactly_once() {
+        // `on_key_down` returns for `PlatformText` keys instead of inserting the character; the
+        // platform's one `insertText` is the only insert. (Before this switch the key handler typed
+        // the character AND consumed the event, so the IME never ran — and a platform insert would
+        // have doubled it.)
+        let letter = keystroke("a", Some("a"), gpui::Modifiers::default());
+        assert_eq!(key_route(&letter), KeyRoute::PlatformText);
+        let space = keystroke("space", Some(" "), gpui::Modifiers::default());
+        assert_eq!(key_route(&space), KeyRoute::PlatformText);
+        let mut doc = document_with("");
+        doc.set_cursor(Cursor::new(0, 0), false);
+        type_platform_text(&mut doc, "a", false, false, false);
+        assert_eq!(
+            doc.text_of(0),
+            "a",
+            "a lone printable key inserts exactly once"
+        );
+
+        // Editing keys carry control characters (Enter/Tab) or none (Backspace) and stay with the
+        // editor; chords are the editor's too.
+        let enter = keystroke("enter", Some("\n"), gpui::Modifiers::default());
+        assert_eq!(key_route(&enter), KeyRoute::Editor);
+        let tab = keystroke("tab", Some("\t"), gpui::Modifiers::default());
+        assert_eq!(key_route(&tab), KeyRoute::Editor);
+        let backspace = keystroke("backspace", None, gpui::Modifiers::default());
+        assert_eq!(key_route(&backspace), KeyRoute::Editor);
+        let cmd_a = keystroke(
+            "a",
+            Some("a"),
+            gpui::Modifiers {
+                platform: true,
+                ..gpui::Modifiers::default()
+            },
+        );
+        assert_eq!(key_route(&cmd_a), KeyRoute::Editor);
+    }
+
+    #[test]
+    fn consecutive_platform_inserts_coalesce_into_one_typing_undo_step() {
+        let mut doc = document_with("");
+        doc.set_cursor(Cursor::new(0, 0), false);
+        for ch in ["a", "b", "c"] {
+            type_platform_text(&mut doc, ch, false, false, false);
+        }
+        assert_eq!(doc.text_of(0), "abc");
+        assert!(doc.undo());
+        assert_eq!(doc.text_of(0), "");
+    }
+
+    // ----- explicit ranges (insertText with a replacementRange) ----------------------------
+
+    #[test]
+    fn explicit_replacement_ranges_are_utf16() {
+        let mut doc = document_with("aé😀b");
+        doc.set_cursor(Cursor::new(0, 0), false);
+        // UTF-16: a=0, é=1, 😀=2..4, b=4. Replace the astral character only.
+        assert!(ime_replace_explicit(&mut doc, Some(2..4), "X"));
+        assert_eq!(doc.text_of(0), "aéXb");
+    }
+
+    // ----- table cells --------------------------------------------------------------------
+
+    #[test]
+    fn a_table_cell_composition_edits_and_commits_its_own_cell() {
+        let mut doc = table_document();
+        let mut state = cell_state(2);
+        let cell = |doc: &EditorDocument, state: &TableEditState| {
+            table_cell_plain_text(doc, state.block_index(doc).unwrap(), state.pos)
+        };
+        assert_eq!(cell(&doc, &state), "ab");
+
+        // setMarkedText("日") in the cell: text lands in the cell and is marked.
+        assert!(replace_table_cell_ime(
+            &mut doc, &mut state, None, "日", true, None
+        ));
+        assert_eq!(cell(&doc, &state), "ab日");
+        assert_eq!(state.marked, Some(2..5));
+        assert_eq!(state.cursor, 5);
+
+        // The next candidate replaces the cell's marked range, not appends.
+        assert!(replace_table_cell_ime(
+            &mut doc,
+            &mut state,
+            None,
+            "日本",
+            true,
+            Some(0..1)
+        ));
+        assert_eq!(cell(&doc, &state), "ab日本");
+        assert_eq!(state.marked, Some(2..8));
+        assert_eq!(
+            state.cursor, 5,
+            "the candidate's selection puts the caret after 日"
+        );
+
+        // insertText commit: the cell text stays and stops being marked.
+        assert!(replace_table_cell_ime(
+            &mut doc, &mut state, None, "日本", false, None
+        ));
+        assert_eq!(state.marked, None);
+        assert_eq!(cell(&doc, &state), "ab日本");
+
+        // One undo step for the whole cell composition.
+        assert!(doc.undo());
+        assert_eq!(cell(&doc, &state), "ab");
     }
 }

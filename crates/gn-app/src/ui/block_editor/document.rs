@@ -46,11 +46,7 @@ pub const RESETS_ON_EMPTY_ENTER: [BlockType; 6] = [
 ];
 
 /// Block types whose Enter inserts a sibling of the same type (a list stays one list).
-pub const LIST_TYPES: [BlockType; 3] = [
-    BlockType::Bulleted,
-    BlockType::Numbered,
-    BlockType::Todo,
-];
+pub const LIST_TYPES: [BlockType; 3] = [BlockType::Bulleted, BlockType::Numbered, BlockType::Todo];
 
 /// A caret position: a block index and a **byte** offset into that block's plain text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -332,11 +328,7 @@ impl EditorDocument {
         } else {
             usize::MAX
         };
-        if from >= to {
-            None
-        } else {
-            Some(from..to)
-        }
+        if from >= to { None } else { Some(from..to) }
     }
 
     /// The IME marked range clipped to one block.
@@ -754,7 +746,8 @@ impl EditorDocument {
 
         if start.block == end.block {
             self.replace_in_block(start.block, start.offset..end.offset, text);
-            self.selection = Selection::collapsed(Cursor::new(start.block, start.offset + text.len()));
+            self.selection =
+                Selection::collapsed(Cursor::new(start.block, start.offset + text.len()));
             return;
         }
 
@@ -842,7 +835,8 @@ impl EditorDocument {
             self.record(EditKind::Structural);
             self.blocks.drain(previous..=previous);
             self.commit_structural(before);
-            self.selection = Selection::collapsed(Cursor::new(previous.min(self.blocks.len() - 1), 0));
+            self.selection =
+                Selection::collapsed(Cursor::new(previous.min(self.blocks.len() - 1), 0));
             self.marked = None;
             return;
         }
@@ -1072,8 +1066,8 @@ impl EditorDocument {
             BlockType::Text
         };
         // A sibling inserted next to a toggle/YFM container would detach the container's body.
-        let into_toggle = (block_type == BlockType::Toggle || yfm_container)
-            && depth < MAX_BLOCK_DEPTH_I32;
+        let into_toggle =
+            (block_type == BlockType::Toggle || yfm_container) && depth < MAX_BLOCK_DEPTH_I32;
         let mut created = new_block(continuation, "");
         self.set_inline_into(&mut created, after);
         created.depth = Some(if into_toggle { depth + 1 } else { depth });
@@ -1154,7 +1148,11 @@ impl EditorDocument {
     }
 
     fn reveal_toggle_ancestors(&mut self, index: usize) {
-        let mut level = self.blocks.get(index).map(Block::depth_or_zero).unwrap_or(0);
+        let mut level = self
+            .blocks
+            .get(index)
+            .map(Block::depth_or_zero)
+            .unwrap_or(0);
         let mut opened: Vec<usize> = Vec::new();
         for at in (0..index).rev() {
             let depth = self.blocks[at].depth_or_zero();
@@ -1191,7 +1189,8 @@ impl EditorDocument {
             .collect();
         // Move among SIBLINGS: targeting the nearest block regardless of depth would land the move
         // inside somebody else's subtree (the original's `isSibling`).
-        let is_sibling = |at: usize, depth: i32| -> bool { self.blocks[at].depth_or_zero() <= depth };
+        let is_sibling =
+            |at: usize, depth: i32| -> bool { self.blocks[at].depth_or_zero() <= depth };
 
         let (target, edge) = if direction < 0 {
             let depth = self.blocks[first].depth_or_zero();
@@ -1222,9 +1221,7 @@ impl EditorDocument {
             return;
         }
         // Keep the caret in the block it was in; its index moved with it.
-        let focus_id = before
-            .get(self.caret().block)
-            .map(|block| block.id.clone());
+        let focus_id = before.get(self.caret().block).map(|block| block.id.clone());
         let offset = self.caret().offset;
         self.record(EditKind::Structural);
         self.blocks = normalize_depths(&moved);
@@ -1244,11 +1241,9 @@ impl EditorDocument {
         }
         let before = self.snapshot_blocks();
         self.record(EditKind::Structural);
-        let focus_hint = self
-            .previous_editable_block(index)
-            .or_else(|| {
-                (index + 1..self.blocks.len()).find(|candidate| self.blocks[*candidate].is_editable())
-            });
+        let focus_hint = self.previous_editable_block(index).or_else(|| {
+            (index + 1..self.blocks.len()).find(|candidate| self.blocks[*candidate].is_editable())
+        });
         self.blocks.remove(index);
         if self.blocks.is_empty() {
             self.blocks.push(new_block(BlockType::Text, ""));
@@ -1356,12 +1351,17 @@ impl EditorDocument {
 
     /// Set a block's Notion colour token (`None`/`Default` clears it). Used by the block menu,
     /// which is pass 2 — kept here because the renderer already understands `color`.
-    pub fn set_block_color(&mut self, index: usize, color: Option<gn_core::block_model::BlockColor>) {
+    pub fn set_block_color(
+        &mut self,
+        index: usize,
+        color: Option<gn_core::block_model::BlockColor>,
+    ) {
         if index >= self.blocks.len() {
             return;
         }
         self.record(EditKind::Structural);
-        self.blocks[index].color = color.filter(|c| *c != gn_core::block_model::BlockColor::Default);
+        self.blocks[index].color =
+            color.filter(|c| *c != gn_core::block_model::BlockColor::Default);
         self.coalesce = None;
     }
 
@@ -1627,8 +1627,11 @@ impl EditorDocument {
             return Vec::new();
         }
         let before = self.snapshot_blocks();
-        let groups =
-            gn_core::block_model::duplicate_block_groups(&self.blocks, ids, gn_core::block_model::uid);
+        let groups = gn_core::block_model::duplicate_block_groups(
+            &self.blocks,
+            ids,
+            gn_core::block_model::uid,
+        );
         if groups.copies.is_empty() {
             return Vec::new();
         }
@@ -1701,18 +1704,10 @@ impl EditorDocument {
     /// Move a block selection's roots by one sibling position (`moveSelectedBlocks`); whole
     /// subtrees travel with their root. Returns whether anything moved.
     pub fn move_block_roots(&mut self, roots: &[String], direction: i32) -> bool {
-        let Some(first) = roots
-            .iter()
-            .filter_map(|id| self.block_index(id))
-            .min()
-        else {
+        let Some(first) = roots.iter().filter_map(|id| self.block_index(id)).min() else {
             return false;
         };
-        let Some(last) = roots
-            .iter()
-            .filter_map(|id| self.block_index(id))
-            .max()
-        else {
+        let Some(last) = roots.iter().filter_map(|id| self.block_index(id)).max() else {
             return false;
         };
         let visible = self.visible_indices();
@@ -1722,10 +1717,9 @@ impl EditorDocument {
         let (target_index, edge) = if direction < 0 {
             // The nearest VISIBLE sibling above (a block at a greater depth would be a descendant
             // of a previous root; one inside its subtree is not a sibling).
-            let Some(target) = (0..first)
-                .rev()
-                .find(|index| is_visible(*index) && self.blocks[*index].depth_or_zero() <= first_depth)
-            else {
+            let Some(target) = (0..first).rev().find(|index| {
+                is_visible(*index) && self.blocks[*index].depth_or_zero() <= first_depth
+            }) else {
                 return false;
             };
             (target, gn_core::block_model::DropEdge::Before)
@@ -1747,9 +1741,13 @@ impl EditorDocument {
         };
         let target_id = self.blocks[target_index].id.clone();
         let before = self.snapshot_blocks();
-        let focus_id = self.blocks.get(self.caret().block).map(|block| block.id.clone());
+        let focus_id = self
+            .blocks
+            .get(self.caret().block)
+            .map(|block| block.id.clone());
         let focus_offset = self.caret().offset;
-        let moved = gn_core::block_model::move_block_subtrees(&self.blocks, roots, &target_id, edge);
+        let moved =
+            gn_core::block_model::move_block_subtrees(&self.blocks, roots, &target_id, edge);
         if moved == self.blocks {
             return false;
         }
@@ -1822,7 +1820,10 @@ impl EditorDocument {
             return false;
         }
         let before = self.snapshot_blocks();
-        let focus_id = self.blocks.get(self.caret().block).map(|block| block.id.clone());
+        let focus_id = self
+            .blocks
+            .get(self.caret().block)
+            .map(|block| block.id.clone());
         let focus_offset = self.caret().offset;
         let moved = gn_core::block_model::move_block_subtrees(&self.blocks, ids, target_id, edge);
         if moved == self.blocks {
@@ -1932,7 +1933,12 @@ impl EditorDocument {
         let mut doc = InlineDoc::default();
         doc.apply_edit(0, 0, "");
         self.set_inline(block, doc);
-        self.apply_prefix_rule(block, PrefixRule { kind: PrefixKind::Divider });
+        self.apply_prefix_rule(
+            block,
+            PrefixRule {
+                kind: PrefixKind::Divider,
+            },
+        );
         self.commit_structural(before);
         true
     }
@@ -2131,7 +2137,11 @@ impl EditorDocument {
 
     /// The plain text between two cursors in the virtual document (blocks joined by `\n`).
     pub fn text_between(&self, start: Cursor, end: Cursor) -> String {
-        let (start, end) = if start <= end { (start, end) } else { (end, start) };
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
         let mut out = String::new();
         let first = start.block.min(self.blocks.len().saturating_sub(1));
         let last = end.block.min(self.blocks.len().saturating_sub(1));
@@ -2286,7 +2296,9 @@ impl EditorDocument {
 /// `oneLineIfHeading` — a heading is one line in Markdown, so a `<br>` inside one becomes a space.
 fn flatten_heading_breaks(html: &str, block_type: BlockType) -> String {
     if block_type.heading_level().is_some() {
-        html.replace("<br>", " ").replace("<br/>", " ").replace("<br />", " ")
+        html.replace("<br>", " ")
+            .replace("<br/>", " ")
+            .replace("<br />", " ")
     } else {
         html.to_string()
     }
@@ -2342,7 +2354,6 @@ pub fn settle_gaps(mut blocks: Vec<Block>, id: usize) -> Vec<Block> {
     blocks
 }
 
-
 // ---------------------------------------------------------------------------------------------
 // Pass 3: links (⌘K), images and table cells
 // ---------------------------------------------------------------------------------------------
@@ -2397,7 +2408,12 @@ impl EditorDocument {
 
     /// Set (or clear, with `None`) the link on a byte range of one block — used to re-point an
     /// existing link from the ⌘K card and by "Remove link".
-    pub fn set_link_range(&mut self, block: usize, range: Range<usize>, href: Option<&str>) -> bool {
+    pub fn set_link_range(
+        &mut self,
+        block: usize,
+        range: Range<usize>,
+        href: Option<&str>,
+    ) -> bool {
         if block >= self.blocks.len()
             || !self.blocks[block].is_editable()
             || self.blocks[block].block_type == BlockType::Code
@@ -2408,9 +2424,7 @@ impl EditorDocument {
         let mut doc = self.inline_doc_owned(block);
         let href = href.map(str::to_string);
         doc.set_mark(range, |marks| {
-            marks.link = href
-                .clone()
-                .map(crate::ui::inline::LinkKind::Url);
+            marks.link = href.clone().map(crate::ui::inline::LinkKind::Url);
         });
         self.set_inline(block, doc);
         self.coalesce = None;
@@ -2566,10 +2580,11 @@ impl EditorDocument {
     ) -> Option<super::table::CellPos> {
         let table = self.table_data(index)?.clone();
         let next = super::table::insert_row_at(&table, row);
-        self.set_table_data(index, next, false).then(|| super::table::CellPos {
-            row: row + 1,
-            column: 0,
-        })
+        self.set_table_data(index, next, false)
+            .then(|| super::table::CellPos {
+                row: row + 1,
+                column: 0,
+            })
     }
 
     /// Append a blank column; returns the new column index (the last one).
@@ -2581,14 +2596,11 @@ impl EditorDocument {
     }
 
     /// Insert a blank column after `column` (⌘⇧Enter).
-    pub fn insert_table_column_right(
-        &mut self,
-        index: usize,
-        column: usize,
-    ) -> Option<usize> {
+    pub fn insert_table_column_right(&mut self, index: usize, column: usize) -> Option<usize> {
         let table = self.table_data(index)?.clone();
         let next = super::table::insert_column_at(&table, column);
-        self.set_table_data(index, next, false).then_some(column + 1)
+        self.set_table_data(index, next, false)
+            .then_some(column + 1)
     }
 
     /// Remove a row (a table keeps at least one); returns the row to focus afterwards.
@@ -2656,7 +2668,11 @@ impl EditorDocument {
 
     /// Insert blocks in document order after the block with `after` (or at the end for `None`),
     /// returning their ids. The anchor's depth is inherited by the inserted blocks.
-    pub fn insert_blocks_after(&mut self, after: Option<&str>, mut blocks: Vec<Block>) -> Vec<String> {
+    pub fn insert_blocks_after(
+        &mut self,
+        after: Option<&str>,
+        mut blocks: Vec<Block>,
+    ) -> Vec<String> {
         if blocks.is_empty() {
             return Vec::new();
         }
@@ -2959,7 +2975,10 @@ mod tests {
             focus: Cursor::new(0, 5),
         });
         assert!(doc.apply_link("https://example.com"));
-        assert_eq!(doc.blocks()[0].html, "<a href=\"https://example.com\">hello</a> world");
+        assert_eq!(
+            doc.blocks()[0].html,
+            "<a href=\"https://example.com\">hello</a> world"
+        );
         let link = doc.link_target().expect("link under the caret");
         assert_eq!(link.href, "https://example.com");
         assert_eq!(link.range, 0..5);
@@ -3032,11 +3051,16 @@ mod tests {
         assert_eq!(doc.blocks()[0].table.as_ref().unwrap().cells.len(), 4);
         assert_eq!(doc.add_table_column(0), Some(2));
         assert_eq!(cell(&doc.blocks()[0], 0, 2), "");
-        let column = doc.insert_table_column_right(0, 0).expect("focus the new column");
+        let column = doc
+            .insert_table_column_right(0, 0)
+            .expect("focus the new column");
         assert_eq!(column, 1);
         assert_eq!(doc.blocks()[0].table.as_ref().unwrap().cells[0].len(), 4);
         assert!(doc.toggle_table_header(0, true));
-        assert_eq!(doc.blocks()[0].table.as_ref().unwrap().header_row, Some(true));
+        assert_eq!(
+            doc.blocks()[0].table.as_ref().unwrap().header_row,
+            Some(true)
+        );
         // Undo unwinds the whole stack one structural step at a time.
         doc.undo();
         doc.undo();
@@ -3109,7 +3133,10 @@ mod tests {
     }
 
     fn blocks_html(doc: &EditorDocument) -> Vec<String> {
-        doc.blocks().iter().map(|block| block.html.clone()).collect()
+        doc.blocks()
+            .iter()
+            .map(|block| block.html.clone())
+            .collect()
     }
 
     #[test]
@@ -3221,7 +3248,11 @@ mod tests {
 
     #[test]
     fn backspace_before_a_divider_deletes_the_divider() {
-        let mut doc = doc_from(vec![text("one"), typed(BlockType::Divider, ""), text("two")]);
+        let mut doc = doc_from(vec![
+            text("one"),
+            typed(BlockType::Divider, ""),
+            text("two"),
+        ]);
         caret_at(&mut doc, 2, 0);
         doc.backspace();
         assert_eq!(doc.block_count(), 2);
@@ -3358,7 +3389,10 @@ mod tests {
         ] {
             let mut doc = doc_from(vec![text(prefix)]);
             caret_at(&mut doc, 0, prefix.len());
-            assert!(doc.markdown_prefix_on_space(), "prefix {prefix:?} should convert");
+            assert!(
+                doc.markdown_prefix_on_space(),
+                "prefix {prefix:?} should convert"
+            );
             assert_eq!(doc.blocks()[0].block_type, expected, "prefix {prefix:?}");
             assert_eq!(doc.blocks()[0].html, "", "the prefix is eaten");
         }
@@ -3468,7 +3502,10 @@ mod tests {
 
     #[test]
     fn todo_toggle_and_collapse_toggle_flip_their_flags() {
-        let mut doc = doc_from(vec![typed(BlockType::Todo, "task"), typed(BlockType::Toggle, "sum")]);
+        let mut doc = doc_from(vec![
+            typed(BlockType::Todo, "task"),
+            typed(BlockType::Toggle, "sum"),
+        ]);
         doc.toggle_checked(0);
         assert_eq!(doc.blocks()[0].checked, Some(true));
         doc.toggle_collapsed(1);
@@ -3849,14 +3886,21 @@ mod tests {
         doc.undo();
         assert_eq!(doc.block_count(), 2);
         assert_eq!(
-            doc.blocks().iter().map(|block| block.id.clone()).collect::<Vec<_>>(),
+            doc.blocks()
+                .iter()
+                .map(|block| block.id.clone())
+                .collect::<Vec<_>>(),
             ids
         );
     }
 
     #[test]
     fn visible_and_previous_editable_helpers_skip_non_text_blocks() {
-        let doc = doc_from(vec![text("one"), typed(BlockType::Divider, ""), text("two")]);
+        let doc = doc_from(vec![
+            text("one"),
+            typed(BlockType::Divider, ""),
+            text("two"),
+        ]);
         assert_eq!(doc.previous_editable_block(2), Some(0));
         assert_eq!(doc.next_editable_block(0), Some(2));
     }
@@ -3929,7 +3973,11 @@ mod tests {
         let block = &doc.blocks()[0];
         assert_eq!(block.block_type, BlockType::Image);
         assert_eq!(
-            block.image.as_ref().and_then(|image| image.alt.clone()).as_deref(),
+            block
+                .image
+                .as_ref()
+                .and_then(|image| image.alt.clone())
+                .as_deref(),
             Some("cat")
         );
         assert_eq!(block.html, "");
@@ -3965,7 +4013,10 @@ mod tests {
         let ids = doc.ids_at(&[0]);
         assert!(doc.set_block_type_at(&ids, BlockType::Table));
         assert_eq!(doc.blocks()[0].block_type, BlockType::Table);
-        assert_eq!(doc.blocks()[0].table.as_ref().unwrap().cells[0][0], "alpha beta");
+        assert_eq!(
+            doc.blocks()[0].table.as_ref().unwrap().cells[0][0],
+            "alpha beta"
+        );
         // Turning it back into text returns the cells.
         assert!(doc.set_block_type_at(&ids, BlockType::Text));
         assert_eq!(plain(&mut doc, 0), "alpha beta");

@@ -73,12 +73,7 @@ pub fn render(
         .overflow_hidden();
 
     if !state.sidebar_collapsed {
-        let mut sidebar = div()
-            .flex()
-            .flex_row()
-            .flex_shrink_0()
-            .h_full()
-            .min_h_0();
+        let mut sidebar = div().flex().flex_row().flex_shrink_0().h_full().min_h_0();
         if state.rail_open {
             sidebar = sidebar
                 .child(folder_rail::render(state, state.rail_width, cx))

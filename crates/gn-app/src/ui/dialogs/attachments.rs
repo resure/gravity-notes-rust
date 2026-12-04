@@ -21,9 +21,7 @@ use crate::ui::images;
 use crate::widgets::button::ButtonVariant;
 
 use super::chrome::{self, Segment};
-use super::{
-    AttachmentRow, AttachmentsPending, AttachmentsSort, AttachmentsState,
-};
+use super::{AttachmentRow, AttachmentsPending, AttachmentsSort, AttachmentsState};
 
 pub fn render(
     state: &GravityNotes,
@@ -88,7 +86,11 @@ fn card(
                     .items_center()
                     .gap(px(12.0))
                     .py(px(6.0))
-                    .child(chrome::skeleton(theme, 40.0).h(px(40.0)).rounded(px(tokens::R_XS)))
+                    .child(
+                        chrome::skeleton(theme, 40.0)
+                            .h(px(40.0))
+                            .rounded(px(tokens::R_XS)),
+                    )
                     .child(
                         div()
                             .flex()
@@ -334,26 +336,32 @@ fn confirm(
             });
         }
     };
-    let mut cancel_button =
-        chrome::footer_button(theme, "attachment-confirm-cancel", "Cancel", ButtonVariant::Outlined);
+    let mut cancel_button = chrome::footer_button(
+        theme,
+        "attachment-confirm-cancel",
+        "Cancel",
+        ButtonVariant::Outlined,
+    );
     cancel_button = cancel_button.on_click(cancel);
-    let mut apply_button =
-        chrome::footer_button(theme, "attachment-confirm-apply", "Delete", ButtonVariant::OutlinedDanger);
+    let mut apply_button = chrome::footer_button(
+        theme,
+        "attachment-confirm-apply",
+        "Delete",
+        ButtonVariant::OutlinedDanger,
+    );
     apply_button = apply_button.on_click(apply);
     let card = div()
         .flex()
         .flex_col()
         .child(chrome::header("Delete attachment"))
-        .child(
-            chrome::body(
-                theme,
-                div()
-                    .text_size(px(tokens::FS_MENU))
-                    .line_height(px(19.0))
-                    .text_color(theme.text_2)
-                    .child(message),
-            ),
-        )
+        .child(chrome::body(
+            theme,
+            div()
+                .text_size(px(tokens::FS_MENU))
+                .line_height(px(19.0))
+                .text_color(theme.text_2)
+                .child(message),
+        ))
         .child(chrome::footer([apply_button, cancel_button]));
     chrome::frame(theme, chrome::W_CONFIRM, card, viewport, cx)
 }
@@ -381,11 +389,7 @@ fn confirm_message(pending: &AttachmentsPending) -> String {
 }
 
 fn display_label(label: &str) -> &str {
-    if label.is_empty() {
-        "this file"
-    } else {
-        label
-    }
+    if label.is_empty() { "this file" } else { label }
 }
 
 // ── Loading + actions ───────────────────────────────────────────────────────────────────────
@@ -397,7 +401,11 @@ fn ensure_loaded(state: &GravityNotes, cx: &mut Context<GravityNotes>) {
     if !needed {
         return;
     }
-    let Some(store) = state.active.as_ref().map(|active| Arc::clone(&active.store)) else {
+    let Some(store) = state
+        .active
+        .as_ref()
+        .map(|active| Arc::clone(&active.store))
+    else {
         super::session_mut(cx, |session| {
             session.attachments.loading = false;
             session.attachments.loaded = true;
@@ -430,42 +438,44 @@ fn ensure_loaded(state: &GravityNotes, cx: &mut Context<GravityNotes>) {
         }
         Ok::<_, StoreError>((attachments, usage))
     });
-    let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
-        let result = task.await;
-        let _ = this.update(cx, |this, cx| {
-            if super::session_mut(cx, |session| session.generation) != generation {
-                return;
-            }
-            match result {
-                Ok((attachments, usage)) => {
-                    let rows: Vec<AttachmentRow> = attachments
-                        .into_iter()
-                        .map(|meta| AttachmentRow {
-                            used_by: usage.get(&meta.ref_).copied().unwrap_or(0),
-                            ref_: meta.ref_,
-                            name: meta.name,
-                            size: meta.size,
-                            updated_at: meta.updated_at,
-                        })
-                        .collect();
-                    super::session_mut(cx, |session| {
-                        session.attachments.loading = false;
-                        session.attachments.loaded = true;
-                        session.attachments.rows = rows;
-                        session.attachments.usage = usage;
-                    });
+    let task = cx.spawn(
+        async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if super::session_mut(cx, |session| session.generation) != generation {
+                    return;
                 }
-                Err(error) => {
-                    super::session_mut(cx, |session| {
-                        session.attachments.loading = false;
-                        session.attachments.loaded = true;
-                    });
-                    this.toast(format!("Failed to load attachments: {error}"), cx);
+                match result {
+                    Ok((attachments, usage)) => {
+                        let rows: Vec<AttachmentRow> = attachments
+                            .into_iter()
+                            .map(|meta| AttachmentRow {
+                                used_by: usage.get(&meta.ref_).copied().unwrap_or(0),
+                                ref_: meta.ref_,
+                                name: meta.name,
+                                size: meta.size,
+                                updated_at: meta.updated_at,
+                            })
+                            .collect();
+                        super::session_mut(cx, |session| {
+                            session.attachments.loading = false;
+                            session.attachments.loaded = true;
+                            session.attachments.rows = rows;
+                            session.attachments.usage = usage;
+                        });
+                    }
+                    Err(error) => {
+                        super::session_mut(cx, |session| {
+                            session.attachments.loading = false;
+                            session.attachments.loaded = true;
+                        });
+                        this.toast(format!("Failed to load attachments: {error}"), cx);
+                    }
                 }
-            }
-            cx.notify();
-        });
-    });
+                cx.notify();
+            });
+        },
+    );
     task.detach();
 }
 
@@ -485,23 +495,28 @@ fn delete_refs(state: &mut GravityNotes, cx: &mut Context<GravityNotes>, refs: V
         }
         first_error
     });
-    let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
-        let error = task.await;
-        let _ = this.update(cx, move |this, cx| {
-            let removed: std::collections::HashSet<String> = refs.into_iter().collect();
-            super::session_mut(cx, |session| {
-                session.attachments.rows.retain(|row| !removed.contains(&row.ref_));
-                session
-                    .attachments
-                    .usage
-                    .retain(|reference, _| !removed.contains(reference));
+    let task = cx.spawn(
+        async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
+            let error = task.await;
+            let _ = this.update(cx, move |this, cx| {
+                let removed: std::collections::HashSet<String> = refs.into_iter().collect();
+                super::session_mut(cx, |session| {
+                    session
+                        .attachments
+                        .rows
+                        .retain(|row| !removed.contains(&row.ref_));
+                    session
+                        .attachments
+                        .usage
+                        .retain(|reference, _| !removed.contains(reference));
+                });
+                if let Some(error) = error {
+                    this.toast(format!("Failed to delete attachment: {error}"), cx);
+                }
+                cx.notify();
             });
-            if let Some(error) = error {
-                this.toast(format!("Failed to delete attachment: {error}"), cx);
-            }
-            cx.notify();
-        });
-    });
+        },
+    );
     task.detach();
 }
 
@@ -514,14 +529,16 @@ fn reveal(state: &mut GravityNotes, cx: &mut Context<GravityNotes>, reference: S
     let task = cx
         .background_executor()
         .spawn(async move { store.reveal(&reference) });
-    let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
-        let result = task.await;
-        let _ = this.update(cx, |this, cx| {
-            if let Err(error) = result {
-                this.toast(format!("Failed to reveal in Finder: {error}"), cx);
-            }
-        });
-    });
+    let task = cx.spawn(
+        async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.toast(format!("Failed to reveal in Finder: {error}"), cx);
+                }
+            });
+        },
+    );
     task.detach();
 }
 
@@ -620,7 +637,11 @@ mod tests {
             updated_at: Some(updated),
             used_by: 0,
         };
-        let mut rows = vec![row("b.png", 5, 1), row("a.png", 900, 3), row("c.png", 50, 2)];
+        let mut rows = vec![
+            row("b.png", 5, 1),
+            row("a.png", 900, 3),
+            row("c.png", 50, 2),
+        ];
         sort_rows(&mut rows, AttachmentsSort::Recent);
         assert_eq!(rows[0].name, "a.png");
         sort_rows(&mut rows, AttachmentsSort::Size);

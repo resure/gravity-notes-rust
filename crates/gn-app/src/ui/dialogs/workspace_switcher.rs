@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use gpui::{AnyElement, App, AsyncApp, Context, WeakEntity, Window, div, prelude::*, px};
 
-
 use crate::app::GravityNotes;
 use crate::storage::{WorkspaceEntry, remove_workspace};
 use crate::theme::{self as tokens, Theme};
@@ -86,8 +85,12 @@ pub fn render(
             let _ = app.update(cx, |this, cx| this.close_dialog(cx));
         }
     };
-    let mut cancel =
-        chrome::footer_button(&theme, "ws-switch-cancel", "Cancel", ButtonVariant::Outlined);
+    let mut cancel = chrome::footer_button(
+        &theme,
+        "ws-switch-cancel",
+        "Cancel",
+        ButtonVariant::Outlined,
+    );
     cancel = cancel.on_click(close);
     let footer = div()
         .flex()
@@ -194,7 +197,9 @@ fn row_element(
     }
     if !row.disabled {
         let hover_bg = theme.bg_hover;
-        element = element.cursor_pointer().hover(move |this| this.bg(hover_bg));
+        element = element
+            .cursor_pointer()
+            .hover(move |this| this.bg(hover_bg));
     }
     element = element.child(glyph(
         if row.open_folder {
@@ -391,8 +396,12 @@ pub fn render_confirm_delete_folder(
             });
         }
     };
-    let mut cancel_button =
-        chrome::footer_button(&theme, "folder-delete-cancel", "Cancel", ButtonVariant::Outlined);
+    let mut cancel_button = chrome::footer_button(
+        &theme,
+        "folder-delete-cancel",
+        "Cancel",
+        ButtonVariant::Outlined,
+    );
     cancel_button = cancel_button.on_click(cancel);
     let mut apply_button = chrome::footer_button(
         &theme,
@@ -405,16 +414,14 @@ pub fn render_confirm_delete_folder(
         .flex()
         .flex_col()
         .child(chrome::header("Delete folder"))
-        .child(
-            chrome::body(
-                &theme,
-                div()
-                    .text_size(px(tokens::FS_MENU))
-                    .line_height(px(19.0))
-                    .text_color(theme.text_2)
-                    .child(message),
-            ),
-        )
+        .child(chrome::body(
+            &theme,
+            div()
+                .text_size(px(tokens::FS_MENU))
+                .line_height(px(19.0))
+                .text_color(theme.text_2)
+                .child(message),
+        ))
         .child(chrome::footer([apply_button, cancel_button]));
     chrome::frame(&theme, chrome::W_CONFIRM, card, viewport, cx)
 }
@@ -429,30 +436,32 @@ fn delete_folder(state: &mut GravityNotes, cx: &mut Context<GravityNotes>, path:
     let task = cx
         .background_executor()
         .spawn(async move { store.remove_folder(&background_path) });
-    let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
-        let result = task.await;
-        let _ = this.update(cx, |this, cx| match result {
-            Ok(()) => {
-                if let Some(active) = this.active.as_mut() {
-                    active.metadata.pinned.retain(|pin| pin != &path);
-                    active
-                        .metadata
-                        .created
-                        .retain(|id, _| gn_core::note_text::dirname(id) != path);
-                    let store = Arc::clone(&active.store);
-                    let metadata = active.metadata.clone();
-                    cx.background_executor()
-                        .spawn(async move {
-                            let _ = store.write_metadata(&metadata);
-                        })
-                        .detach();
+    let task = cx.spawn(
+        async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    if let Some(active) = this.active.as_mut() {
+                        active.metadata.pinned.retain(|pin| pin != &path);
+                        active
+                            .metadata
+                            .created
+                            .retain(|id, _| gn_core::note_text::dirname(id) != path);
+                        let store = Arc::clone(&active.store);
+                        let metadata = active.metadata.clone();
+                        cx.background_executor()
+                            .spawn(async move {
+                                let _ = store.write_metadata(&metadata);
+                            })
+                            .detach();
+                    }
+                    this.load_snapshot_with_window(cx);
+                    this.toast("Folder deleted", cx);
                 }
-                this.load_snapshot_with_window(cx);
-                this.toast("Folder deleted", cx);
-            }
-            Err(error) => this.toast(error.to_string(), cx),
-        });
-    });
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        },
+    );
     task.detach();
 }
 

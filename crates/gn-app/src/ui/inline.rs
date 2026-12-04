@@ -91,7 +91,10 @@ impl InlineDoc {
 
     /// The byte offset in [`InlineDoc::text`] where `run_index` starts.
     pub fn run_start(&self, run_index: usize) -> usize {
-        self.runs[..run_index].iter().map(|run| run.text.len()).sum()
+        self.runs[..run_index]
+            .iter()
+            .map(|run| run.text.len())
+            .sum()
     }
 
     /// The mark set at a plain-text byte offset (the run covering it, or the preceding run).
@@ -107,7 +110,10 @@ impl InlineDoc {
             }
             start = end;
         }
-        self.runs.last().map(|run| run.marks.clone()).unwrap_or_default()
+        self.runs
+            .last()
+            .map(|run| run.marks.clone())
+            .unwrap_or_default()
     }
 
     /// Apply a text edit: replace the byte range `[edit_start, edit_end)` of the plain text with
@@ -117,7 +123,10 @@ impl InlineDoc {
         let edit_start = edit_start.min(edit_end);
         let edit_end = edit_end.max(edit_start);
         let inserted_marks = if edit_start == 0 && edit_end == 0 {
-            self.runs.first().map(|r| r.marks.clone()).unwrap_or_default()
+            self.runs
+                .first()
+                .map(|r| r.marks.clone())
+                .unwrap_or_default()
         } else {
             self.marks_at(edit_start)
         };
@@ -236,7 +245,9 @@ impl InlineDoc {
                 }
             }
         }
-        Self { runs: coalesce(runs) }
+        Self {
+            runs: coalesce(runs),
+        }
     }
 }
 
@@ -286,7 +297,9 @@ fn tokenize(html: &str) -> Vec<Token> {
                 tokens.push(Token::Close(tag_name.trim().to_lowercase()));
             } else if inner.starts_with('!') {
                 // Comments/doctype: ignore.
-            } else if inner.trim().eq_ignore_ascii_case("br") || inner.trim().eq_ignore_ascii_case("br/") {
+            } else if inner.trim().eq_ignore_ascii_case("br")
+                || inner.trim().eq_ignore_ascii_case("br/")
+            {
                 tokens.push(Token::Br);
             } else {
                 tokens.push(Token::Open(inner.to_string()));
@@ -318,7 +331,10 @@ fn decode_entities(text: &str) -> String {
             "apos" => Some('\''),
             "nbsp" => Some('\u{a0}'),
             _ => {
-                if let Some(hex) = entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")) {
+                if let Some(hex) = entity
+                    .strip_prefix("#x")
+                    .or_else(|| entity.strip_prefix("#X"))
+                {
                     u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
                 } else if let Some(dec) = entity.strip_prefix('#') {
                     dec.parse::<u32>().ok().and_then(char::from_u32)
@@ -414,9 +430,7 @@ fn attr(tag: &str, name: &str) -> Option<String> {
         let end = rest[1..].find(quote)?;
         Some(rest[1..1 + end].to_string())
     } else {
-        let end = rest
-            .find(|c: char| c.is_whitespace())
-            .unwrap_or(rest.len());
+        let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
         Some(rest[..end].to_string())
     }
 }
@@ -540,17 +554,11 @@ pub fn resolve_style(run: &Run, theme: &crate::theme::Theme) -> RunStyle {
         style.background = Some(theme.accent_soft_strong);
     }
     if let Some(color) = run.marks.color {
-        let index = NoteColor::ALL
-            .iter()
-            .position(|c| *c == color)
-            .unwrap_or(0);
+        let index = NoteColor::ALL.iter().position(|c| *c == color).unwrap_or(0);
         style.color = theme.note_colors[index];
     }
     if let Some(color) = run.marks.bg_color {
-        let index = NoteColor::ALL
-            .iter()
-            .position(|c| *c == color)
-            .unwrap_or(0);
+        let index = NoteColor::ALL.iter().position(|c| *c == color).unwrap_or(0);
         style.background = Some(theme.note_color_bgs[index]);
     }
     if run.marks.link.is_some() {
@@ -631,7 +639,10 @@ mod tests {
         let doc = InlineDoc::parse(html);
         let again = InlineDoc::parse(&doc.to_html());
         assert_eq!(doc, again);
-        assert_eq!(doc.text(), "Hello world and x < y [[Note|alias]] red link end");
+        assert_eq!(
+            doc.text(),
+            "Hello world and x < y [[Note|alias]] red link end"
+        );
     }
 
     #[test]
@@ -677,6 +688,9 @@ mod tests {
             "<a href=\"https://x.y\" data-autolink=\"\" rel=\"noopener noreferrer\">https://x.y</a>",
         );
         assert_eq!(doc.text(), "https://x.y");
-        assert_eq!(doc.runs[0].marks.link, Some(LinkKind::Url("https://x.y".into())));
+        assert_eq!(
+            doc.runs[0].marks.link,
+            Some(LinkKind::Url("https://x.y".into()))
+        );
     }
 }

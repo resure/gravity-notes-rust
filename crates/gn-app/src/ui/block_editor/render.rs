@@ -11,12 +11,12 @@ use gpui::{App, Bounds, Pixels, Point, TextAlign, Window, fill, outline, point, 
 
 use gn_core::block_model::{BlockType, ColumnAlign};
 
+use super::BlockEditorOptions;
 use super::document::Cursor;
 use super::layout::{BlockLayout, DocLayout, ImageLayout, ShapedBlock, TableLayout};
 use super::menus;
 use super::styles;
 use super::table::CellPos;
-use super::BlockEditorOptions;
 use crate::storage::Store;
 use crate::theme::NoteColor;
 
@@ -213,21 +213,28 @@ fn paint_gutter_furniture(
 ) {
     let handle = translate_bounds(origin, layout.handle_rect(block));
     if hovered {
-        window.paint_quad(
-            fill(handle, options.bg_hover).corner_radii(px(5.0)),
-        );
+        window.paint_quad(fill(handle, options.bg_hover).corner_radii(px(5.0)));
     }
     // The plus button: two 1.5px bars, a 9px cross, centred in its 14x20 box.
     let plus = translate_bounds(origin, layout.plus_rect(block));
-    let center = point(plus.left() + plus.size.width * 0.5, plus.top() + plus.size.height * 0.5);
+    let center = point(
+        plus.left() + plus.size.width * 0.5,
+        plus.top() + plus.size.height * 0.5,
+    );
     let bar = px(9.0);
     let thickness = px(1.5);
     window.paint_quad(fill(
-        gpui::Bounds::new(point(center.x - bar * 0.5, center.y - thickness * 0.5), size(bar, thickness)),
+        gpui::Bounds::new(
+            point(center.x - bar * 0.5, center.y - thickness * 0.5),
+            size(bar, thickness),
+        ),
         options.text_4,
     ));
     window.paint_quad(fill(
-        gpui::Bounds::new(point(center.x - thickness * 0.5, center.y - bar * 0.5), size(thickness, bar)),
+        gpui::Bounds::new(
+            point(center.x - thickness * 0.5, center.y - bar * 0.5),
+            size(thickness, bar),
+        ),
         options.text_4,
     ));
 
@@ -287,7 +294,10 @@ fn paint_block_background(
 ) {
     // A block colour wash (`.block[data-color$='_background'] > .block-body`).
     if let Some(color) = block.background {
-        if let Some(index) = NoteColor::ALL.iter().position(|candidate| *candidate == color) {
+        if let Some(index) = NoteColor::ALL
+            .iter()
+            .position(|candidate| *candidate == color)
+        {
             window.paint_quad(
                 fill(
                     translate_bounds(origin, block_body_rect(block, layout)),
@@ -304,9 +314,14 @@ fn paint_block_background(
             let left = block.left(layout) + px(2.0);
             let bounds = Bounds::new(
                 point(left, block.top),
-                size(px(f32::from(text_right(layout) - left).max(0.0)), block.height),
+                size(
+                    px(f32::from(text_right(layout) - left).max(0.0)),
+                    block.height,
+                ),
             );
-            window.paint_quad(fill(translate_bounds(origin, bounds), options.bg_selected).corner_radii(px(4.0)));
+            window.paint_quad(
+                fill(translate_bounds(origin, bounds), options.bg_selected).corner_radii(px(4.0)),
+            );
         }
         BlockType::Callout => {
             // `.callout-wrap { background: var(--bg-panel); border-radius: 6px }`.
@@ -347,7 +362,10 @@ fn paint_block_background(
                     origin,
                     Bounds::new(
                         point(block.left(layout), block.top + px(6.0)),
-                        size(px(f32::from(text_right(layout) - block.left(layout)).max(0.0)), px(1.0)),
+                        size(
+                            px(f32::from(text_right(layout) - block.left(layout)).max(0.0)),
+                            px(1.0),
+                        ),
                     ),
                 ),
                 options.line,
@@ -414,7 +432,8 @@ fn paint_block_content(
                     let anchor_origin = translate(
                         point(
                             block.text_origin(layout).x + text.width() + px(8.0),
-                            block.top + px((block.style.line_height - f32::from(anchor.height)) / 2.0),
+                            block.top
+                                + px((block.style.line_height - f32::from(anchor.height)) / 2.0),
                         ),
                         origin,
                     );
@@ -467,7 +486,8 @@ fn paint_marker(
         ),
         BlockType::Callout => (
             // `.callout-wrap { padding-left: 12px }`, the icon top-aligned at the 16px padding.
-            left + px(styles::CALLOUT_PAD_LEFT) + px((styles::CALLOUT_ICON_SIZE - f32::from(marker_width)) / 2.0),
+            left + px(styles::CALLOUT_PAD_LEFT)
+                + px((styles::CALLOUT_ICON_SIZE - f32::from(marker_width)) / 2.0),
             block.top + px(styles::CALLOUT_PAD_Y),
         ),
         BlockType::Todo => (
@@ -536,10 +556,8 @@ fn paint_image(
                             f32::from(box_bounds.size.width),
                             Some(f32::from(box_bounds.size.height)),
                         );
-                        let bounds = Bounds::new(
-                            box_bounds.origin,
-                            gpui::size(px(width), px(height)),
-                        );
+                        let bounds =
+                            Bounds::new(box_bounds.origin, gpui::size(px(width), px(height)));
                         window
                             .paint_image(
                                 translate_bounds(origin, bounds),
@@ -621,11 +639,15 @@ fn paint_table(
         let mut x = left + px(1.0);
         for (column_index, column_width) in table.columns.iter().enumerate() {
             let cell_bounds = Bounds::new(point(x, y), size(*column_width, *row_height));
-            let header = (table.header_row && row_index == 0)
-                || (table.header_column && column_index == 0);
+            let header =
+                (table.header_row && row_index == 0) || (table.header_column && column_index == 0);
             // `.simple-table td { background: var(--n-surface) }`,
             // `.simple-table .table-header-cell { background: var(--bg-hover) }`.
-            let background = if header { options.bg_hover } else { options.bg_paper };
+            let background = if header {
+                options.bg_hover
+            } else {
+                options.bg_paper
+            };
             window.paint_quad(fill(translate_bounds(origin, cell_bounds), background));
 
             // Inner rules: right border except the last column, bottom except the last row.
@@ -648,8 +670,10 @@ fn paint_table(
                 ));
             }
 
-            if let Some(Some(shaped)) =
-                table.cells.get(row_index).and_then(|row| row.get(column_index))
+            if let Some(Some(shaped)) = table
+                .cells
+                .get(row_index)
+                .and_then(|row| row.get(column_index))
             {
                 let available = px((f32::from(*column_width) - styles::CELL_PAD_X * 2.0).max(0.0));
                 let align = table
@@ -660,11 +684,18 @@ fn paint_table(
                     .unwrap_or(ColumnAlign::Left);
                 let offset = match align {
                     ColumnAlign::Left => px(0.0),
-                    ColumnAlign::Center => px(((f32::from(available) - f32::from(shaped.width())) / 2.0).max(0.0)),
-                    ColumnAlign::Right => px((f32::from(available) - f32::from(shaped.width())).max(0.0)),
+                    ColumnAlign::Center => {
+                        px(((f32::from(available) - f32::from(shaped.width())) / 2.0).max(0.0))
+                    }
+                    ColumnAlign::Right => {
+                        px((f32::from(available) - f32::from(shaped.width())).max(0.0))
+                    }
                 };
                 let cell_origin = translate(
-                    point(x + px(styles::CELL_PAD_X) + offset, y + px(styles::CELL_PAD_Y)),
+                    point(
+                        x + px(styles::CELL_PAD_X) + offset,
+                        y + px(styles::CELL_PAD_Y),
+                    ),
                     origin,
                 );
                 paint_shaped(shaped, cell_origin, window, cx);
@@ -719,8 +750,15 @@ fn paint_shaped(shaped: &ShapedBlock, origin: Point<Pixels>, window: &mut Window
             cx,
         )
         .ok();
-        line.paint(line_origin, line_height, TextAlign::Left, Some(bounds), window, cx)
-            .ok();
+        line.paint(
+            line_origin,
+            line_height,
+            TextAlign::Left,
+            Some(bounds),
+            window,
+            cx,
+        )
+        .ok();
         y += measured.height;
     }
 }

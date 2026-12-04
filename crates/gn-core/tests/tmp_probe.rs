@@ -5,7 +5,10 @@ fn check(path: &str) {
     let blocks = markdown_to_blocks(&content);
     let stable = is_round_trip_stable(&content, &blocks);
     let back = blocks_to_markdown(&blocks);
-    println!("=== {path}\nstable={stable}\nroundtrip==original: {}", back == content);
+    println!(
+        "=== {path}\nstable={stable}\nroundtrip==original: {}",
+        back == content
+    );
     if back != content {
         for (i, (a, b)) in content.lines().zip(back.lines()).enumerate() {
             if a != b {
@@ -19,7 +22,8 @@ fn check(path: &str) {
 
 #[test]
 fn probe() {
-    let vault = std::env::var("HOME").unwrap() + "/Library/Application Support/Gravity Notes/demo-vault";
+    let vault =
+        std::env::var("HOME").unwrap() + "/Library/Application Support/Gravity Notes/demo-vault";
     check(&format!("{vault}/Learning/SQL Performance Notes.md"));
     check(&format!("{vault}/Work/Weekly Review.md"));
 }

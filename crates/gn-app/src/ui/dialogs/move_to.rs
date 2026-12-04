@@ -267,7 +267,11 @@ fn entry_row(
                 .cursor_pointer()
                 .text_color(theme.text_4)
                 .child(glyph(
-                    if collapsed { "chevron-right" } else { "chevron-down" },
+                    if collapsed {
+                        "chevron-right"
+                    } else {
+                        "chevron-down"
+                    },
                     12.0,
                     theme.text_4,
                 ))
@@ -354,35 +358,37 @@ pub fn move_note(
     let task = cx
         .background_executor()
         .spawn(async move { store.move_note(&moving, &dest_folder) });
-    let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
-        let result = task.await;
-        let _ = this.update(cx, move |this, cx| match result {
-            Ok(meta) => {
-                let old_id = note_id.clone();
-                let new_id = meta.id.clone();
-                if let Some(active) = this.active.as_mut() {
-                    active.metadata = with_renamed(&active.metadata, &old_id, &new_id);
-                    let store = Arc::clone(&active.store);
-                    let metadata = active.metadata.clone();
-                    cx.background_executor()
-                        .spawn(async move {
-                            let _ = store.write_metadata(&metadata);
-                        })
-                        .detach();
-                }
-                if let Some(session) = &mut this.session {
-                    if session.meta.id == old_id {
-                        session.meta = meta.clone();
+    let task = cx.spawn(
+        async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, move |this, cx| match result {
+                Ok(meta) => {
+                    let old_id = note_id.clone();
+                    let new_id = meta.id.clone();
+                    if let Some(active) = this.active.as_mut() {
+                        active.metadata = with_renamed(&active.metadata, &old_id, &new_id);
+                        let store = Arc::clone(&active.store);
+                        let metadata = active.metadata.clone();
+                        cx.background_executor()
+                            .spawn(async move {
+                                let _ = store.write_metadata(&metadata);
+                            })
+                            .detach();
                     }
+                    if let Some(session) = &mut this.session {
+                        if session.meta.id == old_id {
+                            session.meta = meta.clone();
+                        }
+                    }
+                    this.load_snapshot_with_window(cx);
+                    this.close_dialog(cx);
+                    this.toast(format!("Moved \u{201c}{}\u{201d}", meta.title), cx);
+                    cx.notify();
                 }
-                this.load_snapshot_with_window(cx);
-                this.close_dialog(cx);
-                this.toast(format!("Moved \u{201c}{}\u{201d}", meta.title), cx);
-                cx.notify();
-            }
-            Err(error) => this.toast(error.to_string(), cx),
-        });
-    });
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        },
+    );
     task.detach();
 }
 

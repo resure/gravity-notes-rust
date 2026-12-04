@@ -23,7 +23,10 @@ pub use fs_store::FileSystemNoteStore;
 pub enum StoreError {
     /// The file changed on disk since the caller's baseline.
     #[error("\"{id}\" changed on disk")]
-    Conflict { id: String, disk_updated_at: Timestamp },
+    Conflict {
+        id: String,
+        disk_updated_at: Timestamp,
+    },
     /// The target name is already taken.
     #[error("A note named \"{name}\" already exists")]
     NameCollision { id: String, name: String },

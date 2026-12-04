@@ -114,7 +114,10 @@ mod tests {
 
     #[test]
     fn alt_is_the_file_stem() {
-        assert_eq!(alt_from_src("Attachments/Storage diagram.png"), "Storage diagram");
+        assert_eq!(
+            alt_from_src("Attachments/Storage diagram.png"),
+            "Storage diagram"
+        );
         assert_eq!(alt_from_src("Attachments/noext"), "noext");
         assert_eq!(alt_from_src(""), "");
     }
@@ -157,7 +160,10 @@ mod tests {
         assert!(is_image_path(Path::new("/tmp/cat.webp")));
         assert!(!is_image_path(Path::new("/tmp/notes.md")));
         assert!(!is_image_path(Path::new("/tmp/noext")));
-        assert_eq!(attachment_name(Path::new("/tmp/My Photo.png")), "My Photo.png");
+        assert_eq!(
+            attachment_name(Path::new("/tmp/My Photo.png")),
+            "My Photo.png"
+        );
         assert_eq!(attachment_name(Path::new("/")), "image");
     }
 }

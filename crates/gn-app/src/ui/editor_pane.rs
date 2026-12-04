@@ -85,14 +85,7 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> AnyElemen
             .when_some(conflict.clone(), |this, kind| {
                 this.child(conflict_banner(&theme, &kind, cx))
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(editor),
-            )
+            .child(div().flex().flex_col().flex_1().min_h_0().child(editor))
             .child(backlinks_panel(state, &theme, cx));
     } else {
         let column = state.text_width().column();
@@ -217,9 +210,7 @@ fn title_row(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl IntoE
                 .active
                 .as_ref()
                 .zip(state.session.as_ref())
-                .and_then(|(active, session)| {
-                    active.metadata.icons.get(&session.meta.id).cloned()
-                });
+                .and_then(|(active, session)| active.metadata.icons.get(&session.meta.id).cloned());
             this.child(panels::note_icon(
                 &state.theme,
                 icon.as_deref(),
@@ -256,32 +247,56 @@ fn conflict_banner(
     match kind {
         ConflictKind::ChangedOnDisk => {
             buttons.push(
-                button(theme, "conflict-reload", ButtonVariant::Flat, ButtonSize::M, false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.reload_note_from_disk(cx)))
-                    .child(button_label("Reload", ButtonSize::M))
-                    .into_any_element(),
+                button(
+                    theme,
+                    "conflict-reload",
+                    ButtonVariant::Flat,
+                    ButtonSize::M,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.reload_note_from_disk(cx)))
+                .child(button_label("Reload", ButtonSize::M))
+                .into_any_element(),
             );
             buttons.push(
-                button(theme, "conflict-keep", ButtonVariant::Flat, ButtonSize::M, false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.keep_mine(cx)))
-                    .child(button_label("Keep mine", ButtonSize::M))
-                    .into_any_element(),
+                button(
+                    theme,
+                    "conflict-keep",
+                    ButtonVariant::Flat,
+                    ButtonSize::M,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.keep_mine(cx)))
+                .child(button_label("Keep mine", ButtonSize::M))
+                .into_any_element(),
             );
         }
         ConflictKind::Deleted => {}
     }
     buttons.push(
-        button(theme, "conflict-copy", ButtonVariant::Flat, ButtonSize::M, false)
-            .on_click(cx.listener(|this, _, _window, cx| this.save_as_copy(cx)))
-            .child(button_label("Save as copy", ButtonSize::M))
-            .into_any_element(),
+        button(
+            theme,
+            "conflict-copy",
+            ButtonVariant::Flat,
+            ButtonSize::M,
+            false,
+        )
+        .on_click(cx.listener(|this, _, _window, cx| this.save_as_copy(cx)))
+        .child(button_label("Save as copy", ButtonSize::M))
+        .into_any_element(),
     );
     if *kind == ConflictKind::Deleted {
         buttons.push(
-            button(theme, "conflict-discard", ButtonVariant::Flat, ButtonSize::M, false)
-                .on_click(cx.listener(|this, _, _window, cx| this.discard_conflicted_note(cx)))
-                .child(button_label("Discard", ButtonSize::M))
-                .into_any_element(),
+            button(
+                theme,
+                "conflict-discard",
+                ButtonVariant::Flat,
+                ButtonSize::M,
+                false,
+            )
+            .on_click(cx.listener(|this, _, _window, cx| this.discard_conflicted_note(cx)))
+            .child(button_label("Discard", ButtonSize::M))
+            .into_any_element(),
         );
     }
     div()

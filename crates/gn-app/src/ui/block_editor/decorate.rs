@@ -478,7 +478,9 @@ mod tests {
     fn multiple_links_decorate_independently() {
         let html = "[[One]] and [[Two|second]]";
         let spans = wiki_spans(html);
-        let decorated = decorate(&doc(html), &spans, &[false, false], |span| span.target == "Two");
+        let decorated = decorate(&doc(html), &spans, &[false, false], |span| {
+            span.target == "Two"
+        });
         assert_eq!(decorated.text, "One and second");
         assert_eq!(decorated.chips.len(), 2);
         assert!(!decorated.chips[0].broken);

@@ -15,7 +15,7 @@ use crate::theme as tokens;
 use crate::widgets::button::ButtonVariant;
 
 use super::chrome::{self, Segment};
-use super::{session_mut, IconTab};
+use super::{IconTab, session_mut};
 
 /// A curated slice of the ported glyph set — the symbols that read as "a note's icon".
 const PICKABLE_ICONS: &[Icon] = &[
@@ -206,11 +206,7 @@ pub fn render(
     if tab != IconTab::Emoji {
         for icon in PICKABLE_ICONS {
             let name = icon.name();
-            let haystack = format!(
-                "{} {}",
-                name.to_lowercase(),
-                icon_search_terms(*icon)
-            );
+            let haystack = format!("{} {}", name.to_lowercase(), icon_search_terms(*icon));
             if !query.is_empty() && !haystack.contains(&query) {
                 continue;
             }
@@ -221,9 +217,7 @@ pub fn render(
             let t = theme.clone();
             cells.push(
                 div()
-                    .id(gpui::ElementId::Name(
-                        format!("icon-cell-{name}").into(),
-                    ))
+                    .id(gpui::ElementId::Name(format!("icon-cell-{name}").into()))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -319,7 +313,11 @@ pub fn render(
         .child(chrome::segmented_fill(
             &theme,
             "seg-icon-tab",
-            vec![Segment::new("All"), Segment::new("Icons"), Segment::new("Emoji")],
+            vec![
+                Segment::new("All"),
+                Segment::new("Icons"),
+                Segment::new("Emoji"),
+            ],
             tab.index(),
             tab_select,
         ))
@@ -344,12 +342,8 @@ pub fn render(
                 });
             }
         };
-        let mut remove_button = chrome::footer_button(
-            &theme,
-            "icon-remove",
-            "Remove icon",
-            ButtonVariant::Flat,
-        );
+        let mut remove_button =
+            chrome::footer_button(&theme, "icon-remove", "Remove icon", ButtonVariant::Flat);
         remove_button = remove_button.on_click(remove);
         footer.push(remove_button);
     }
@@ -398,13 +392,15 @@ pub fn pick(
     let task = cx
         .background_executor()
         .spawn(async move { store.write_metadata(&metadata) });
-    let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
-        if let Err(error) = task.await {
-            let _ = this.update(cx, |this, cx| {
-                this.toast(format!("Failed to save the note icon: {error}"), cx);
-            });
-        }
-    });
+    let task = cx.spawn(
+        async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
+            if let Err(error) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.toast(format!("Failed to save the note icon: {error}"), cx);
+                });
+            }
+        },
+    );
     task.detach();
     state.close_dialog(cx);
 }
@@ -489,8 +485,10 @@ mod tests {
     #[test]
     fn emoji_palette_has_searchable_names() {
         assert!(EMOJIS.len() > 60);
-        assert!(EMOJIS
-            .iter()
-            .all(|(_, name)| !name.trim().is_empty() && name.is_ascii()));
+        assert!(
+            EMOJIS
+                .iter()
+                .all(|(_, name)| !name.trim().is_empty() && name.is_ascii())
+        );
     }
 }

@@ -86,7 +86,10 @@ fn palette(theme: &Theme, variant: ButtonVariant) -> Palette {
     let mix = |base: Hsla, other: Hsla, amount: f32| -> Hsla { base.blend(other.opacity(amount)) };
     match variant {
         ButtonVariant::Flat => Palette {
-            bg: Hsla { a: 0.0, ..theme.text_2 },
+            bg: Hsla {
+                a: 0.0,
+                ..theme.text_2
+            },
             bg_hover: theme.bg_hover,
             text: theme.text_2,
             text_hover: theme.text_1,
@@ -132,7 +135,10 @@ fn palette(theme: &Theme, variant: ButtonVariant) -> Palette {
             weight: FontWeight(550.0),
         },
         ButtonVariant::Outlined => Palette {
-            bg: Hsla { a: 0.0, ..theme.text_1 },
+            bg: Hsla {
+                a: 0.0,
+                ..theme.text_1
+            },
             bg_hover: theme.bg_hover,
             text: theme.text_1,
             text_hover: theme.text_1,
@@ -142,7 +148,10 @@ fn palette(theme: &Theme, variant: ButtonVariant) -> Palette {
             weight: FontWeight(510.0),
         },
         ButtonVariant::FlatDanger => Palette {
-            bg: Hsla { a: 0.0, ..theme.danger },
+            bg: Hsla {
+                a: 0.0,
+                ..theme.danger
+            },
             bg_hover: theme.danger.opacity(0.10),
             text: theme.danger,
             text_hover: theme.danger,
@@ -152,7 +161,10 @@ fn palette(theme: &Theme, variant: ButtonVariant) -> Palette {
             weight: FontWeight(510.0),
         },
         ButtonVariant::OutlinedDanger => Palette {
-            bg: Hsla { a: 0.0, ..theme.danger },
+            bg: Hsla {
+                a: 0.0,
+                ..theme.danger
+            },
             bg_hover: theme.danger.opacity(0.10),
             text: theme.danger,
             text_hover: theme.danger,

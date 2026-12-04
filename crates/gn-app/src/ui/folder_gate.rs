@@ -39,9 +39,12 @@ pub fn render(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl Into
         GateState::NeedsPermission(label) => {
             panel = panel
                 .child(title("Reopen your notes"))
-                .child(body(&theme, format!(
-                    "Grant access to \u{201c}{label}\u{201d} to continue editing your notes."
-                )))
+                .child(body(
+                    &theme,
+                    format!(
+                        "Grant access to \u{201c}{label}\u{201d} to continue editing your notes."
+                    ),
+                ))
                 .child(actions_panel(cx))
                 .child(flat_action("Choose different storage"));
         }
@@ -105,16 +108,17 @@ fn error_text(theme: &Theme, message: String) -> impl IntoElement {
 
 fn actions_panel(cx: &mut Context<GravityNotes>) -> impl IntoElement {
     let theme = theme_from(cx);
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .mt(px(14.0))
-        .child(
-            button(&theme, "gate-open-folder", ButtonVariant::Action, ButtonSize::L, false)
-                .on_click(cx.listener(|this, _, _window, cx| this.pick_folder(cx)))
-                .child(button_label("Open Folder\u{2026}", ButtonSize::L)),
+    div().flex().flex_col().gap(px(8.0)).mt(px(14.0)).child(
+        button(
+            &theme,
+            "gate-open-folder",
+            ButtonVariant::Action,
+            ButtonSize::L,
+            false,
         )
+        .on_click(cx.listener(|this, _, _window, cx| this.pick_folder(cx)))
+        .child(button_label("Open Folder\u{2026}", ButtonSize::L)),
+    )
 }
 
 fn flat_action(label: &'static str) -> impl IntoElement {
@@ -124,7 +128,10 @@ fn flat_action(label: &'static str) -> impl IntoElement {
         .flex()
         .items_center()
         .text_size(px(tokens::FS_MENU))
-        .text_color(Hsla { a: 0.0, ..gpui::black() })
+        .text_color(Hsla {
+            a: 0.0,
+            ..gpui::black()
+        })
         .child(label)
 }
 
@@ -193,7 +200,13 @@ fn sweep_bar(theme: &Theme) -> impl IntoElement {
         .h(px(4.0))
         .rounded(px(999.0))
         .bg(theme.bg_selected)
-        .child(div().w(relative(0.4)).h_full().rounded(px(999.0)).bg(theme.accent))
+        .child(
+            div()
+                .w(relative(0.4))
+                .h_full()
+                .rounded(px(999.0))
+                .bg(theme.accent),
+        )
 }
 
 /// The gate renders before a window-scoped theme helper exists; borrow the app's current theme

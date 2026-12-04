@@ -79,7 +79,12 @@ fn card(
         .into_any_element()
     } else {
         let count = rows.len();
-        let mut list = div().flex().flex_col().gap(px(2.0)).max_h(px(360.0)).id("trash-list");
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .max_h(px(360.0))
+            .id("trash-list");
         list = list.overflow_y_scroll();
         for row in rows {
             list = list.child(trash_row(theme, &app, row));
@@ -153,11 +158,7 @@ fn count_of(cx: &mut Context<GravityNotes>) -> usize {
     super::session_mut(cx, |session| session.trash.rows.len())
 }
 
-fn trash_row(
-    theme: &Theme,
-    app: &gpui::Entity<GravityNotes>,
-    row: TrashRow,
-) -> impl IntoElement {
+fn trash_row(theme: &Theme, app: &gpui::Entity<GravityNotes>, row: TrashRow) -> impl IntoElement {
     let crumb = format_crumb(&row.original_path);
     let mut sub = chrome::row_sub(theme);
     if !crumb.is_empty() {
@@ -203,12 +204,19 @@ fn trash_row(
         }
     };
 
-    let restore_button = button(theme, "trash-restore", ButtonVariant::Flat, ButtonSize::M, false)
-        .gap(px(6.0))
-        .child(glyph("refresh", 15.0, theme.text_2))
-        .child(button_label("Restore", ButtonSize::M))
-        .on_click(restore);
-    let purge_button = chrome::flat_icon_button(theme, "trash-purge", "trash", None).on_click(purge);
+    let restore_button = button(
+        theme,
+        "trash-restore",
+        ButtonVariant::Flat,
+        ButtonSize::M,
+        false,
+    )
+    .gap(px(6.0))
+    .child(glyph("refresh", 15.0, theme.text_2))
+    .child(button_label("Restore", ButtonSize::M))
+    .on_click(restore);
+    let purge_button =
+        chrome::flat_icon_button(theme, "trash-purge", "trash", None).on_click(purge);
 
     let t = theme.clone();
     div()
@@ -256,12 +264,14 @@ fn confirm(
             )
         }
         TrashPending::Purge { title, .. } => {
-            let shown = if title.is_empty() { "Untitled" } else { title.as_str() };
+            let shown = if title.is_empty() {
+                "Untitled"
+            } else {
+                title.as_str()
+            };
             (
                 "Delete permanently",
-                format!(
-                    "Permanently delete \u{201c}{shown}\u{201d}? This can\u{2019}t be undone."
-                ),
+                format!("Permanently delete \u{201c}{shown}\u{201d}? This can\u{2019}t be undone."),
             )
         }
     };
@@ -289,25 +299,33 @@ fn confirm(
             });
         }
     };
-    let mut cancel = chrome::footer_button(theme, "trash-confirm-cancel", "Cancel", ButtonVariant::Outlined);
+    let mut cancel = chrome::footer_button(
+        theme,
+        "trash-confirm-cancel",
+        "Cancel",
+        ButtonVariant::Outlined,
+    );
     cancel = cancel.on_click(close_pending);
-    let mut apply = chrome::footer_button(theme, "trash-confirm-apply", "Delete", ButtonVariant::OutlinedDanger);
+    let mut apply = chrome::footer_button(
+        theme,
+        "trash-confirm-apply",
+        "Delete",
+        ButtonVariant::OutlinedDanger,
+    );
     apply = apply.on_click(confirm_action);
 
     let card = div()
         .flex()
         .flex_col()
         .child(chrome::header(title))
-        .child(
-            chrome::body(
-                theme,
-                div()
-                    .text_size(px(tokens::FS_MENU))
-                    .line_height(px(19.0))
-                    .text_color(theme.text_2)
-                    .child(message),
-            ),
-        )
+        .child(chrome::body(
+            theme,
+            div()
+                .text_size(px(tokens::FS_MENU))
+                .line_height(px(19.0))
+                .text_color(theme.text_2)
+                .child(message),
+        ))
         .child(chrome::footer([apply, cancel]));
     chrome::frame(theme, chrome::W_CONFIRM, card, viewport, cx)
 }
@@ -321,7 +339,11 @@ fn ensure_loaded(state: &GravityNotes, cx: &mut Context<GravityNotes>) {
     if !needed {
         return;
     }
-    let Some(store) = state.active.as_ref().map(|active| Arc::clone(&active.store)) else {
+    let Some(store) = state
+        .active
+        .as_ref()
+        .map(|active| Arc::clone(&active.store))
+    else {
         super::session_mut(cx, |session| {
             session.trash.loading = false;
             session.trash.loaded = true;
@@ -336,55 +358,58 @@ fn ensure_loaded(state: &GravityNotes, cx: &mut Context<GravityNotes>) {
     let task = cx
         .background_executor()
         .spawn(async move { store.list_trash() });
-    let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
-        let result = task.await;
-        let _ = this.update(cx, |this, cx| {
-            // The user switched sheets while this read was in flight.
-            if super::session_mut(cx, |session| session.generation) != generation {
-                return;
-            }
-            match result {
-                Ok(metas) => {
-                    let registry = this
-                        .active
-                        .as_ref()
-                        .map(|active| active.metadata.clone())
-                        .unwrap_or_default();
-                    let rows = metas
-                        .into_iter()
-                        .map(|meta| {
-                            let entry = registry.trashed.iter().find(|entry| entry.id == meta.id);
-                            TrashRow {
-                                id: meta.id.clone(),
-                                title: if meta.title.is_empty() {
-                                    "Untitled".to_string()
-                                } else {
-                                    meta.title.clone()
-                                },
-                                original_path: entry
-                                    .map(|entry| entry.original_path.clone())
-                                    .unwrap_or_default(),
-                                trashed_at: entry.map(|entry| entry.trashed_at).unwrap_or(0),
-                            }
-                        })
-                        .collect();
-                    super::session_mut(cx, |session| {
-                        session.trash.loading = false;
-                        session.trash.loaded = true;
-                        session.trash.rows = rows;
-                    });
+    let task = cx.spawn(
+        async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                // The user switched sheets while this read was in flight.
+                if super::session_mut(cx, |session| session.generation) != generation {
+                    return;
                 }
-                Err(error) => {
-                    super::session_mut(cx, |session| {
-                        session.trash.loading = false;
-                        session.trash.loaded = true;
-                    });
-                    this.toast(error.to_string(), cx);
+                match result {
+                    Ok(metas) => {
+                        let registry = this
+                            .active
+                            .as_ref()
+                            .map(|active| active.metadata.clone())
+                            .unwrap_or_default();
+                        let rows = metas
+                            .into_iter()
+                            .map(|meta| {
+                                let entry =
+                                    registry.trashed.iter().find(|entry| entry.id == meta.id);
+                                TrashRow {
+                                    id: meta.id.clone(),
+                                    title: if meta.title.is_empty() {
+                                        "Untitled".to_string()
+                                    } else {
+                                        meta.title.clone()
+                                    },
+                                    original_path: entry
+                                        .map(|entry| entry.original_path.clone())
+                                        .unwrap_or_default(),
+                                    trashed_at: entry.map(|entry| entry.trashed_at).unwrap_or(0),
+                                }
+                            })
+                            .collect();
+                        super::session_mut(cx, |session| {
+                            session.trash.loading = false;
+                            session.trash.loaded = true;
+                            session.trash.rows = rows;
+                        });
+                    }
+                    Err(error) => {
+                        super::session_mut(cx, |session| {
+                            session.trash.loading = false;
+                            session.trash.loaded = true;
+                        });
+                        this.toast(error.to_string(), cx);
+                    }
                 }
-            }
-            cx.notify();
-        });
-    });
+                cx.notify();
+            });
+        },
+    );
     // The task only lives for the request; detaching keeps it running while the sheet is open.
     task.detach();
 }
@@ -409,39 +434,41 @@ fn restore(state: &mut GravityNotes, cx: &mut Context<GravityNotes>, row: TrashR
     let task = cx
         .background_executor()
         .spawn(async move { store.restore(&trash_id, &dest) });
-    let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
-        let result = task.await;
-        let _ = this.update(cx, move |this, cx| match result {
-            Ok(meta) => {
-                if let Some(active) = this.active.as_mut() {
-                    let mut next = without_trash_entry(&active.metadata, &row.id);
-                    if let Some(entry) = &entry {
-                        let created = entry
-                            .created
-                            .filter(|stamp| *stamp > 0)
-                            .or(meta.updated_at)
-                            .unwrap_or_else(now_ms);
-                        next = with_created_stamp(&next, &meta.id, created);
-                        if let Some(icon) = &entry.icon {
-                            next = with_icon(&next, &meta.id, icon);
+    let task = cx.spawn(
+        async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, move |this, cx| match result {
+                Ok(meta) => {
+                    if let Some(active) = this.active.as_mut() {
+                        let mut next = without_trash_entry(&active.metadata, &row.id);
+                        if let Some(entry) = &entry {
+                            let created = entry
+                                .created
+                                .filter(|stamp| *stamp > 0)
+                                .or(meta.updated_at)
+                                .unwrap_or_else(now_ms);
+                            next = with_created_stamp(&next, &meta.id, created);
+                            if let Some(icon) = &entry.icon {
+                                next = with_icon(&next, &meta.id, icon);
+                            }
+                            if let Some(appearance) = &entry.appearance {
+                                next = with_note_appearance(&next, &meta.id, appearance);
+                            }
                         }
-                        if let Some(appearance) = &entry.appearance {
-                            next = with_note_appearance(&next, &meta.id, appearance);
-                        }
+                        active.metadata = next;
+                        persist_metadata(Arc::clone(&active.store), active.metadata.clone(), cx);
                     }
-                    active.metadata = next;
-                    persist_metadata(Arc::clone(&active.store), active.metadata.clone(), cx);
+                    super::session_mut(cx, |session| {
+                        session.trash.rows.retain(|existing| existing.id != row.id);
+                    });
+                    let title = meta.title.clone();
+                    this.load_snapshot_with_window(cx);
+                    this.toast(format!("Restored \u{201c}{title}\u{201d}"), cx);
                 }
-                super::session_mut(cx, |session| {
-                    session.trash.rows.retain(|existing| existing.id != row.id);
-                });
-                let title = meta.title.clone();
-                this.load_snapshot_with_window(cx);
-                this.toast(format!("Restored \u{201c}{title}\u{201d}"), cx);
-            }
-            Err(error) => this.toast(error.to_string(), cx),
-        });
-    });
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        },
+    );
     task.detach();
 }
 
@@ -455,23 +482,25 @@ fn purge(state: &mut GravityNotes, cx: &mut Context<GravityNotes>, trash_id: Str
     let task = cx
         .background_executor()
         .spawn(async move { store.purge(&id) });
-    let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
-        let result: Result<(), StoreError> = task.await;
-        let _ = this.update(cx, move |this, cx| match result {
-            Ok(()) => {
-                if let Some(active) = this.active.as_mut() {
-                    active.metadata = without_trash_entry(&active.metadata, &trash_id);
-                    persist_metadata(Arc::clone(&active.store), active.metadata.clone(), cx);
+    let task = cx.spawn(
+        async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
+            let result: Result<(), StoreError> = task.await;
+            let _ = this.update(cx, move |this, cx| match result {
+                Ok(()) => {
+                    if let Some(active) = this.active.as_mut() {
+                        active.metadata = without_trash_entry(&active.metadata, &trash_id);
+                        persist_metadata(Arc::clone(&active.store), active.metadata.clone(), cx);
+                    }
+                    super::session_mut(cx, |session| {
+                        session.trash.rows.retain(|row| row.id != trash_id);
+                    });
+                    this.load_snapshot_with_window(cx);
+                    this.toast("Deleted permanently", cx);
                 }
-                super::session_mut(cx, |session| {
-                    session.trash.rows.retain(|row| row.id != trash_id);
-                });
-                this.load_snapshot_with_window(cx);
-                this.toast("Deleted permanently", cx);
-            }
-            Err(error) => this.toast(error.to_string(), cx),
-        });
-    });
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        },
+    );
     task.detach();
 }
 
@@ -484,21 +513,23 @@ fn empty(state: &mut GravityNotes, cx: &mut Context<GravityNotes>) {
     let task = cx
         .background_executor()
         .spawn(async move { store.empty_trash() });
-    let task = cx.spawn(async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
-        let result: Result<(), StoreError> = task.await;
-        let _ = this.update(cx, move |this, cx| match result {
-            Ok(()) => {
-                if let Some(active) = this.active.as_mut() {
-                    active.metadata = with_trash_emptied(&active.metadata);
-                    persist_metadata(Arc::clone(&active.store), active.metadata.clone(), cx);
+    let task = cx.spawn(
+        async move |_weak: WeakEntity<GravityNotes>, cx: &mut AsyncApp| {
+            let result: Result<(), StoreError> = task.await;
+            let _ = this.update(cx, move |this, cx| match result {
+                Ok(()) => {
+                    if let Some(active) = this.active.as_mut() {
+                        active.metadata = with_trash_emptied(&active.metadata);
+                        persist_metadata(Arc::clone(&active.store), active.metadata.clone(), cx);
+                    }
+                    super::session_mut(cx, |session| session.trash.rows.clear());
+                    this.load_snapshot_with_window(cx);
+                    this.toast("Trash emptied", cx);
                 }
-                super::session_mut(cx, |session| session.trash.rows.clear());
-                this.load_snapshot_with_window(cx);
-                this.toast("Trash emptied", cx);
-            }
-            Err(error) => this.toast(error.to_string(), cx),
-        });
-    });
+                Err(error) => this.toast(error.to_string(), cx),
+            });
+        },
+    );
     task.detach();
 }
 
@@ -542,11 +573,7 @@ pub fn format_ago(ts: i64) -> String {
 }
 
 fn plural(n: i64) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
-    }
+    if n == 1 { "" } else { "s" }
 }
 
 #[cfg(test)]

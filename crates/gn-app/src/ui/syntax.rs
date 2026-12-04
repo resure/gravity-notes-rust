@@ -334,6 +334,9 @@ fn preview_style(kind: TokenKind, palette: &CodePalette) -> (Hsla, bool) {
         //  .hljs-name { font-weight: 700 }` (no colour of their own: they keep `.hljs`'s).
         Keyword | Attribute | SelectorTag | MetaKeyword | Doctag | Name => (palette.base, true),
         Subst => (palette.subst, false),
+        // `.hljs-strong { font-weight: 700 }` (hljs markdown); `.hljs-emphasis` is italic, which a
+        // [`CodeRun`] cannot express — it keeps the base ink and weight.
+        Strong => (palette.base, true),
         // Plain text, punctuation, operators, params, tag chrome, HTML attribute names and this
         // module's minor kinds: `.hljs`'s own ink, no weight change.
         _ => (palette.base, false),
@@ -377,6 +380,7 @@ fn source_style(kind: TokenKind, syntax: &SourceSyntax) -> (Hsla, bool) {
         Literal => (syntax.literal, false),
         Builtin | Addition => (syntax.addition, false),
         Attr => (syntax.meta, false),
+        Key | Property => (syntax.text_1, false),
         Link | WikiLink => (syntax.link, false),
         // Everything else keeps the editor's body ink and no decoration.
         _ => (syntax.text_1, false),
@@ -612,9 +616,7 @@ fn markdown_inline_spans(
                 spans.push(MarkdownSpan::new(marker).color(syntax.text_3));
             }
             if content_start < line.len() {
-                spans.push(
-                    MarkdownSpan::new(content_start..line.len()).color(syntax.text_2),
-                );
+                spans.push(MarkdownSpan::new(content_start..line.len()).color(syntax.text_2));
                 spans.extend(inline_spans(line, content_start, line.len(), syntax));
             }
             return spans;
@@ -662,7 +664,10 @@ fn horizontal_rule(line: &str) -> Option<Range<usize>> {
     if !matches!(marker, '-' | '*' | '_') {
         return None;
     }
-    let stripped: String = rest.chars().filter(|ch| *ch != ' ' && *ch != '\t').collect();
+    let stripped: String = rest
+        .chars()
+        .filter(|ch| *ch != ' ' && *ch != '\t')
+        .collect();
     if stripped.len() >= 3 && stripped.chars().all(|ch| ch == marker) {
         Some(indent..line.len())
     } else {
@@ -731,12 +736,7 @@ fn list_marker(line: &str) -> Option<(Range<usize>, usize)> {
 
 /// Inline Markdown spans in `line[from..to]`: emphasis, strong, strikethrough, inline code,
 /// links and wiki links. Delimiters are `text_3`; the content carries the construct's style.
-fn inline_spans(
-    line: &str,
-    from: usize,
-    to: usize,
-    syntax: &SourceSyntax,
-) -> Vec<MarkdownSpan> {
+fn inline_spans(line: &str, from: usize, to: usize, syntax: &SourceSyntax) -> Vec<MarkdownSpan> {
     let mut spans = Vec::new();
     let mut index = from;
     while index < to {
@@ -831,9 +831,7 @@ fn inline_spans(
                     .weight(FontWeight::BOLD),
             );
             if content.start < content.end {
-                spans.push(
-                    MarkdownSpan::new(content.clone()).weight(FontWeight::BOLD),
-                );
+                spans.push(MarkdownSpan::new(content.clone()).weight(FontWeight::BOLD));
                 for span in inline_spans(line, content.start, content.end, syntax) {
                     spans.push(span);
                 }
@@ -893,7 +891,9 @@ fn inline_spans(
             continue;
         }
         // Autolinks / bare URLs keep the link ink (`tags.url`).
-        if (ch == 'h' || ch == 'H') && (line[index..].starts_with("http://") || line[index..].starts_with("https://")) {
+        if (ch == 'h' || ch == 'H')
+            && (line[index..].starts_with("http://") || line[index..].starts_with("https://"))
+        {
             let end = line[index..to]
                 .find(|ch: char| ch.is_whitespace() || matches!(ch, ')' | '>' | ',' | ';'))
                 .map_or(to, |offset| index + offset);
@@ -924,7 +924,12 @@ fn link_at(
     }
     let close_url = close_text + 2 + line[close_text + 2..to].find(')')?;
     let url = close_text + 2..close_url;
-    let mut markers = vec![start..start + 1, close_text..close_text + 1, close_text + 1..close_text + 2, close_url..close_url + 1];
+    let mut markers = vec![
+        start..start + 1,
+        close_text..close_text + 1,
+        close_text + 1..close_text + 2,
+        close_url..close_url + 1,
+    ];
     markers.retain(|range| range.start < range.end);
     let text = start + 1..close_text;
     Some((
@@ -1027,7 +1032,8 @@ impl Language {
 }
 
 /// One highlight.js class (or the small set of extra classes the CodeMirror markdown theme needs).
-#[allow(dead_code)] // `Params`, `Tag`, `Class`… are part of the palette mapping even when a
+#[allow(dead_code)]
+// `Params`, `Tag`, `Class`… are part of the palette mapping even when a
 // language's scanner folds them into a neighbouring token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
@@ -1087,6 +1093,8 @@ pub enum TokenKind {
     Property,
     /// An HTML attribute name — `hljs-attr` in the preview, `attributeName` in CodeMirror.
     Attr,
+    /// A JSON object key — `hljs-attr` in the preview, untagged (body ink) in CodeMirror's JSON.
+    Key,
     /// A wiki link (only produced by the markdown-fence scanner).
     WikiLink,
     Emphasis,
@@ -1157,7 +1165,9 @@ impl<'a> Lexer<'a> {
     }
 
     fn peek_at(&self, offset: usize) -> Option<char> {
-        self.rest().get(offset..).and_then(|rest| rest.chars().next())
+        self.rest()
+            .get(offset..)
+            .and_then(|rest| rest.chars().next())
     }
 
     fn starts_with(&self, prefix: &str) -> bool {
@@ -1257,19 +1267,19 @@ impl<'a> Lexer<'a> {
             && matches!(bytes[index + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
         {
             index += 2;
-            while index < bytes.len() && (bytes[index].is_ascii_hexdigit() || bytes[index] == b'_') {
+            while index < bytes.len() && (bytes[index].is_ascii_hexdigit() || bytes[index] == b'_')
+            {
                 index += 1;
             }
         } else {
             while index < bytes.len() && (bytes[index].is_ascii_digit() || bytes[index] == b'_') {
                 index += 1;
             }
-            if index + 1 < bytes.len()
-                && bytes[index] == b'.'
-                && bytes[index + 1].is_ascii_digit()
+            if index + 1 < bytes.len() && bytes[index] == b'.' && bytes[index + 1].is_ascii_digit()
             {
                 index += 1;
-                while index < bytes.len() && (bytes[index].is_ascii_digit() || bytes[index] == b'_') {
+                while index < bytes.len() && (bytes[index].is_ascii_digit() || bytes[index] == b'_')
+                {
                     index += 1;
                 }
             }
@@ -1287,9 +1297,7 @@ impl<'a> Lexer<'a> {
             }
         }
         // Numeric suffixes: `u32`, `i64`, `usize`, `f64`, `n`, `L`, `d`, `j` …
-        while index < bytes.len()
-            && (bytes[index].is_ascii_alphabetic() || bytes[index] == b'_')
-        {
+        while index < bytes.len() && (bytes[index].is_ascii_alphabetic() || bytes[index] == b'_') {
             index += 1;
         }
         self.position = start;
@@ -1305,7 +1313,10 @@ impl<'a> Lexer<'a> {
             if byte == b'\\' {
                 index += 1;
                 if index < self.len() {
-                    index += self.text[index..].chars().next().map_or(1, |ch| ch.len_utf8());
+                    index += self.text[index..]
+                        .chars()
+                        .next()
+                        .map_or(1, |ch| ch.len_utf8());
                 }
                 continue;
             }
@@ -1315,7 +1326,10 @@ impl<'a> Lexer<'a> {
             if byte == quote as u8 {
                 return index + 1;
             }
-            index += self.text[index..].chars().next().map_or(1, |ch| ch.len_utf8());
+            index += self.text[index..]
+                .chars()
+                .next()
+                .map_or(1, |ch| ch.len_utf8());
         }
         self.len()
     }
@@ -1343,7 +1357,10 @@ impl<'a> Lexer<'a> {
                 self.take(index + close.len(), TokenKind::Comment);
                 return;
             }
-            index += self.text[index..].chars().next().map_or(1, |ch| ch.len_utf8());
+            index += self.text[index..]
+                .chars()
+                .next()
+                .map_or(1, |ch| ch.len_utf8());
         }
         self.take(self.len(), TokenKind::Comment);
     }
@@ -1380,7 +1397,7 @@ impl<'a> Lexer<'a> {
                         lookahead += 1;
                     }
                     let kind = if self.text[lookahead..].starts_with(':') {
-                        TokenKind::Attr
+                        TokenKind::Key
                     } else {
                         TokenKind::String
                     };
@@ -1412,23 +1429,105 @@ impl<'a> Lexer<'a> {
 
     fn javascript(&mut self, typescript: bool) {
         const KEYWORDS: &[&str] = &[
-            "const", "let", "var", "function", "return", "if", "else", "for", "while", "do",
-            "switch", "case", "break", "continue", "new", "class", "extends", "import", "export",
-            "default", "from", "as", "typeof", "instanceof", "in", "of", "this", "super", "throw",
-            "try", "catch", "finally", "delete", "void", "yield", "await", "async", "static",
-            "get", "set", "with", "debugger",
+            "const",
+            "let",
+            "var",
+            "function",
+            "return",
+            "if",
+            "else",
+            "for",
+            "while",
+            "do",
+            "switch",
+            "case",
+            "break",
+            "continue",
+            "new",
+            "class",
+            "extends",
+            "import",
+            "export",
+            "default",
+            "from",
+            "as",
+            "typeof",
+            "instanceof",
+            "in",
+            "of",
+            "this",
+            "super",
+            "throw",
+            "try",
+            "catch",
+            "finally",
+            "delete",
+            "void",
+            "yield",
+            "await",
+            "async",
+            "static",
+            "get",
+            "set",
+            "with",
+            "debugger",
         ];
         const TS_KEYWORDS: &[&str] = &[
-            "interface", "type", "enum", "implements", "readonly", "public", "private",
-            "protected", "declare", "namespace", "abstract", "keyof", "infer", "is", "asserts",
-            "satisfies", "override", "module", "require", "string", "number", "boolean", "any",
-            "unknown", "never", "object", "symbol", "bigint",
+            "interface",
+            "type",
+            "enum",
+            "implements",
+            "readonly",
+            "public",
+            "private",
+            "protected",
+            "declare",
+            "namespace",
+            "abstract",
+            "keyof",
+            "infer",
+            "is",
+            "asserts",
+            "satisfies",
+            "override",
+            "module",
+            "require",
+            "string",
+            "number",
+            "boolean",
+            "any",
+            "unknown",
+            "never",
+            "object",
+            "symbol",
+            "bigint",
         ];
         const LITERALS: &[&str] = &["true", "false", "null", "undefined", "NaN", "Infinity"];
         const BUILTINS: &[&str] = &[
-            "console", "Math", "JSON", "Object", "Array", "String", "Number", "Boolean", "Promise",
-            "Map", "Set", "Date", "Error", "RegExp", "Symbol", "BigInt", "parseInt", "parseFloat",
-            "isNaN", "setTimeout", "setInterval", "window", "document", "globalThis",
+            "console",
+            "Math",
+            "JSON",
+            "Object",
+            "Array",
+            "String",
+            "Number",
+            "Boolean",
+            "Promise",
+            "Map",
+            "Set",
+            "Date",
+            "Error",
+            "RegExp",
+            "Symbol",
+            "BigInt",
+            "parseInt",
+            "parseFloat",
+            "isNaN",
+            "setTimeout",
+            "setInterval",
+            "window",
+            "document",
+            "globalThis",
         ];
         loop {
             if self.skip_space() {
@@ -1456,7 +1555,9 @@ impl<'a> Lexer<'a> {
                     }
                     if LITERALS.contains(&word) {
                         TokenKind::Literal
-                    } else if KEYWORDS.contains(&word) || (typescript && TS_KEYWORDS.contains(&word)) {
+                    } else if KEYWORDS.contains(&word)
+                        || (typescript && TS_KEYWORDS.contains(&word))
+                    {
                         TokenKind::Keyword
                     } else if BUILTINS.contains(&word) {
                         TokenKind::Builtin
@@ -1464,7 +1565,10 @@ impl<'a> Lexer<'a> {
                         TokenKind::Plain
                     }
                 });
-            } else if matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',' | '.' | ':') {
+            } else if matches!(
+                ch,
+                '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',' | '.' | ':'
+            ) {
                 self.bump_char(TokenKind::Punctuation);
             } else {
                 self.bump_char(TokenKind::Operator);
@@ -1482,7 +1586,10 @@ impl<'a> Lexer<'a> {
             if ch == '\\' {
                 index += 1;
                 if index < self.len() {
-                    index += self.text[index..].chars().next().map_or(1, |c| c.len_utf8());
+                    index += self.text[index..]
+                        .chars()
+                        .next()
+                        .map_or(1, |c| c.len_utf8());
                 }
                 continue;
             }
@@ -1526,25 +1633,96 @@ impl<'a> Lexer<'a> {
 
     fn rust(&mut self) {
         const KEYWORDS: &[&str] = &[
-            "fn", "let", "mut", "const", "static", "struct", "enum", "impl", "trait", "for",
-            "while", "loop", "if", "else", "match", "return", "break", "continue", "use", "mod",
-            "pub", "crate", "super", "self", "Self", "where", "as", "in", "ref", "move", "dyn",
-            "async", "await", "unsafe", "extern", "type", "box", "yield", "macro_rules",
+            "fn",
+            "let",
+            "mut",
+            "const",
+            "static",
+            "struct",
+            "enum",
+            "impl",
+            "trait",
+            "for",
+            "while",
+            "loop",
+            "if",
+            "else",
+            "match",
+            "return",
+            "break",
+            "continue",
+            "use",
+            "mod",
+            "pub",
+            "crate",
+            "super",
+            "self",
+            "Self",
+            "where",
+            "as",
+            "in",
+            "ref",
+            "move",
+            "dyn",
+            "async",
+            "await",
+            "unsafe",
+            "extern",
+            "type",
+            "box",
+            "yield",
+            "macro_rules",
         ];
         const LITERALS: &[&str] = &["true", "false"];
         const TYPES: &[&str] = &[
-            "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
-            "isize", "f32", "f64", "bool", "char", "str",
+            "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+            "f32", "f64", "bool", "char", "str",
         ];
         const BUILTINS: &[&str] = &[
-            "String", "Vec", "Option", "Result", "Box", "Rc", "Arc", "Cell", "RefCell", "HashMap",
-            "HashSet", "BTreeMap", "Some", "None", "Ok", "Err", "Default", "Clone", "Copy",
-            "Iterator", "IntoIterator",
+            "String",
+            "Vec",
+            "Option",
+            "Result",
+            "Box",
+            "Rc",
+            "Arc",
+            "Cell",
+            "RefCell",
+            "HashMap",
+            "HashSet",
+            "BTreeMap",
+            "Some",
+            "None",
+            "Ok",
+            "Err",
+            "Default",
+            "Clone",
+            "Copy",
+            "Iterator",
+            "IntoIterator",
         ];
         const MACROS: &[&str] = &[
-            "println", "print", "eprintln", "eprint", "format", "vec", "panic", "assert",
-            "assert_eq", "assert_ne", "debug_assert", "write", "writeln", "matches", "todo",
-            "unimplemented", "unreachable", "include_str", "include_bytes", "concat", "stringify",
+            "println",
+            "print",
+            "eprintln",
+            "eprint",
+            "format",
+            "vec",
+            "panic",
+            "assert",
+            "assert_eq",
+            "assert_ne",
+            "debug_assert",
+            "write",
+            "writeln",
+            "matches",
+            "todo",
+            "unimplemented",
+            "unreachable",
+            "include_str",
+            "include_bytes",
+            "concat",
+            "stringify",
             "cfg",
         ];
         loop {
@@ -1556,9 +1734,7 @@ impl<'a> Lexer<'a> {
                 self.line_comment();
             } else if self.starts_with("/*") {
                 self.block_comment("*/");
-            } else if ch == 'r'
-                && (self.peek_at(1) == Some('"') || self.peek_at(1) == Some('#'))
-            {
+            } else if ch == 'r' && (self.peek_at(1) == Some('"') || self.peek_at(1) == Some('#')) {
                 // Raw string `r"…"` / `r#"…"#`.
                 let hashes = self.rest()[1..].chars().take_while(|c| *c == '#').count();
                 let quote_at = self.position + 1 + hashes;
@@ -1585,7 +1761,9 @@ impl<'a> Lexer<'a> {
             } else if ch.is_ascii_digit() {
                 self.number();
             } else if Self::is_ident_start(ch) {
-                let is_macro = MACROS.iter().any(|mac| self.rest().starts_with(&format!("{mac}!")));
+                let is_macro = MACROS
+                    .iter()
+                    .any(|mac| self.rest().starts_with(&format!("{mac}!")));
                 if is_macro {
                     let start = self.position;
                     self.word();
@@ -1616,8 +1794,10 @@ impl<'a> Lexer<'a> {
                         _ => TokenKind::Plain,
                     }
                 });
-            } else if matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',' | ':' | '.' | '#')
-            {
+            } else if matches!(
+                ch,
+                '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',' | ':' | '.' | '#'
+            ) {
                 self.bump_char(TokenKind::Punctuation);
             } else {
                 self.bump_char(TokenKind::Operator);
@@ -1631,14 +1811,40 @@ impl<'a> Lexer<'a> {
         const KEYWORDS: &[&str] = &[
             "def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and",
             "or", "is", "lambda", "yield", "import", "from", "as", "with", "try", "except",
-            "finally", "raise", "pass", "break", "continue", "global", "nonlocal", "assert",
-            "del", "await", "async", "match", "case",
+            "finally", "raise", "pass", "break", "continue", "global", "nonlocal", "assert", "del",
+            "await", "async", "match", "case",
         ];
         const LITERALS: &[&str] = &["True", "False", "None"];
         const BUILTINS: &[&str] = &[
-            "print", "len", "range", "str", "int", "float", "list", "dict", "set", "tuple",
-            "open", "type", "isinstance", "super", "self", "enumerate", "zip", "map", "filter",
-            "sorted", "reversed", "sum", "min", "max", "abs", "any", "all", "repr", "input",
+            "print",
+            "len",
+            "range",
+            "str",
+            "int",
+            "float",
+            "list",
+            "dict",
+            "set",
+            "tuple",
+            "open",
+            "type",
+            "isinstance",
+            "super",
+            "self",
+            "enumerate",
+            "zip",
+            "map",
+            "filter",
+            "sorted",
+            "reversed",
+            "sum",
+            "min",
+            "max",
+            "abs",
+            "any",
+            "all",
+            "repr",
+            "input",
         ];
         loop {
             if self.skip_space() {
@@ -1678,7 +1884,10 @@ impl<'a> Lexer<'a> {
                         _ => TokenKind::Plain,
                     }
                 });
-            } else if matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',' | '.' | ':') {
+            } else if matches!(
+                ch,
+                '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',' | '.' | ':'
+            ) {
                 self.bump_char(TokenKind::Punctuation);
             } else {
                 self.bump_char(TokenKind::Operator);
@@ -1719,7 +1928,10 @@ impl<'a> Lexer<'a> {
                 if self.text[index..].starts_with('\\') {
                     index += 1;
                     if index < self.len() {
-                        index += self.text[index..].chars().next().map_or(1, |c| c.len_utf8());
+                        index += self.text[index..]
+                            .chars()
+                            .next()
+                            .map_or(1, |c| c.len_utf8());
                     }
                     continue;
                 }
@@ -1727,7 +1939,10 @@ impl<'a> Lexer<'a> {
                     index += 3;
                     break;
                 }
-                index += self.text[index..].chars().next().map_or(1, |c| c.len_utf8());
+                index += self.text[index..]
+                    .chars()
+                    .next()
+                    .map_or(1, |c| c.len_utf8());
             }
             end = index.min(self.len());
         } else {
@@ -1783,26 +1998,135 @@ impl<'a> Lexer<'a> {
 
     fn sql(&mut self) {
         const KEYWORDS: &[&str] = &[
-            "select", "from", "where", "and", "or", "not", "insert", "into", "values", "update",
-            "set", "delete", "create", "index", "table", "on", "join", "left", "right", "inner",
-            "outer", "full", "cross", "group", "by", "order", "having", "limit", "offset", "as",
-            "distinct", "union", "all", "case", "when", "then", "else", "end", "primary", "key",
-            "foreign", "references", "default", "if", "exists", "in", "is", "like", "between",
-            "asc", "desc", "drop", "alter", "add", "column", "constraint", "unique", "check",
-            "view", "with", "returning", "begin", "commit", "rollback", "explain", "analyze",
-            "verbose", "using", "natural", "except", "intersect", "grant", "revoke", "trigger",
-            "procedure", "function", "returns", "language", "cascade", "restrict", "over",
-            "partition", "window", "filter",
+            "select",
+            "from",
+            "where",
+            "and",
+            "or",
+            "not",
+            "insert",
+            "into",
+            "values",
+            "update",
+            "set",
+            "delete",
+            "create",
+            "index",
+            "table",
+            "on",
+            "join",
+            "left",
+            "right",
+            "inner",
+            "outer",
+            "full",
+            "cross",
+            "group",
+            "by",
+            "order",
+            "having",
+            "limit",
+            "offset",
+            "as",
+            "distinct",
+            "union",
+            "all",
+            "case",
+            "when",
+            "then",
+            "else",
+            "end",
+            "primary",
+            "key",
+            "foreign",
+            "references",
+            "default",
+            "if",
+            "exists",
+            "in",
+            "is",
+            "like",
+            "between",
+            "asc",
+            "desc",
+            "drop",
+            "alter",
+            "add",
+            "column",
+            "constraint",
+            "unique",
+            "check",
+            "view",
+            "with",
+            "returning",
+            "begin",
+            "commit",
+            "rollback",
+            "explain",
+            "analyze",
+            "verbose",
+            "using",
+            "natural",
+            "except",
+            "intersect",
+            "grant",
+            "revoke",
+            "trigger",
+            "procedure",
+            "function",
+            "returns",
+            "language",
+            "cascade",
+            "restrict",
+            "over",
+            "partition",
+            "window",
+            "filter",
         ];
         const LITERALS: &[&str] = &["true", "false", "null"];
         const TYPES: &[&str] = &[
-            "int", "integer", "bigint", "smallint", "text", "varchar", "char", "boolean", "date",
-            "timestamp", "timestamptz", "numeric", "decimal", "serial", "bigserial", "uuid",
-            "jsonb", "json", "float", "real", "double", "precision", "bytea",
+            "int",
+            "integer",
+            "bigint",
+            "smallint",
+            "text",
+            "varchar",
+            "char",
+            "boolean",
+            "date",
+            "timestamp",
+            "timestamptz",
+            "numeric",
+            "decimal",
+            "serial",
+            "bigserial",
+            "uuid",
+            "jsonb",
+            "json",
+            "float",
+            "real",
+            "double",
+            "precision",
+            "bytea",
         ];
         const BUILTINS: &[&str] = &[
-            "count", "sum", "avg", "min", "max", "coalesce", "now", "lower", "upper", "length",
-            "substr", "round", "cast", "date_trunc", "extract", "row_number", "rank",
+            "count",
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "coalesce",
+            "now",
+            "lower",
+            "upper",
+            "length",
+            "substr",
+            "round",
+            "cast",
+            "date_trunc",
+            "extract",
+            "row_number",
+            "rank",
         ];
         loop {
             if self.skip_space() {
@@ -2026,7 +2350,8 @@ impl<'a> Lexer<'a> {
             } else if Self::is_ident_start(ch) {
                 let start = self.position;
                 let (_, word) = self.word();
-                let is_property = in_block && property_next && self.rest().trim_start().starts_with(':');
+                let is_property =
+                    in_block && property_next && self.rest().trim_start().starts_with(':');
                 let kind = if is_property {
                     property_next = false;
                     TokenKind::Property
@@ -2069,11 +2394,10 @@ impl<'a> Lexer<'a> {
             "case", "esac", "function", "select", "time", "return", "local",
         ];
         const BUILTINS: &[&str] = &[
-            "echo", "printf", "cd", "pwd", "read", "export", "declare", "unset", "source",
-            "alias", "set", "shift", "exit", "test", "eval", "exec", "trap", "wait", "kill",
-            "pushd", "popd", "mkdir", "rm", "mv", "cp", "cat", "ls", "grep", "sed", "awk",
-            "find", "xargs", "chmod", "chown", "touch", "head", "tail", "sort", "uniq", "wc",
-            "true", "false",
+            "echo", "printf", "cd", "pwd", "read", "export", "declare", "unset", "source", "alias",
+            "set", "shift", "exit", "test", "eval", "exec", "trap", "wait", "kill", "pushd",
+            "popd", "mkdir", "rm", "mv", "cp", "cat", "ls", "grep", "sed", "awk", "find", "xargs",
+            "chmod", "chown", "touch", "head", "tail", "sort", "uniq", "wc", "true", "false",
         ];
         loop {
             if self.skip_space() {
@@ -2101,7 +2425,10 @@ impl<'a> Lexer<'a> {
                         TokenKind::Plain
                     }
                 });
-            } else if matches!(ch, '(' | ')' | '{' | '}' | '[' | ']' | ';' | ',' | '<' | '>') {
+            } else if matches!(
+                ch,
+                '(' | ')' | '{' | '}' | '[' | ']' | ';' | ',' | '<' | '>'
+            ) {
                 self.bump_char(TokenKind::Punctuation);
             } else if matches!(ch, '|' | '&' | '=' | '!' | '+') {
                 self.bump_char(TokenKind::Operator);
@@ -2140,7 +2467,10 @@ impl<'a> Lexer<'a> {
             if ch == '\\' {
                 index += 1;
                 if index < self.len() {
-                    index += self.text[index..].chars().next().map_or(1, |c| c.len_utf8());
+                    index += self.text[index..]
+                        .chars()
+                        .next()
+                        .map_or(1, |c| c.len_utf8());
                 }
                 continue;
             }
@@ -2198,9 +2528,8 @@ impl<'a> Lexer<'a> {
             self.emit(offset + indent, offset + line.len(), TokenKind::Quote);
             return;
         }
-        let unordered = trimmed.starts_with("- ")
-            || trimmed.starts_with("* ")
-            || trimmed.starts_with("+ ");
+        let unordered =
+            trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ");
         let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
         let ordered = digits > 0
             && digits <= 9
@@ -2235,17 +2564,23 @@ impl<'a> Lexer<'a> {
             }
             if let Some(after) = rest.strip_prefix('`') {
                 if let Some(close) = after.find('`') {
-                    self.emit(offset + index, offset + index + 1 + close + 1, TokenKind::Code);
+                    self.emit(
+                        offset + index,
+                        offset + index + 1 + close + 1,
+                        TokenKind::Code,
+                    );
                     index += 1 + close + 1;
                     continue;
                 }
             }
             if rest.starts_with('[') {
-                if let (Some(text_close), Some(url_close)) =
-                    (rest.find(']'), rest.find(')'))
-                {
+                if let (Some(text_close), Some(url_close)) = (rest.find(']'), rest.find(')')) {
                     if url_close > text_close + 1 && rest[text_close..].starts_with("](") {
-                        self.emit(offset + index + 1, offset + index + text_close, TokenKind::String);
+                        self.emit(
+                            offset + index + 1,
+                            offset + index + text_close,
+                            TokenKind::String,
+                        );
                         self.emit(
                             offset + index + text_close + 2,
                             offset + index + url_close,
@@ -2258,7 +2593,11 @@ impl<'a> Lexer<'a> {
             }
             if rest.starts_with('*') {
                 if let Some(close) = rest[1..].find('*') {
-                    self.emit(offset + index, offset + index + 1 + close + 1, TokenKind::Emphasis);
+                    self.emit(
+                        offset + index,
+                        offset + index + 1 + close + 1,
+                        TokenKind::Emphasis,
+                    );
                     index += 1 + close + 1;
                     continue;
                 }
@@ -2334,7 +2673,10 @@ mod tests {
     fn assert_exact_partition(runs: &[CodeRun], text: &str) {
         let mut cursor = 0;
         for run in runs {
-            assert_eq!(run.range.start, cursor, "run does not continue from {cursor}: {run:?}");
+            assert_eq!(
+                run.range.start, cursor,
+                "run does not continue from {cursor}: {run:?}"
+            );
             assert!(run.range.end > run.range.start, "empty run: {run:?}");
             cursor = run.range.end;
         }
@@ -2342,7 +2684,9 @@ mod tests {
     }
 
     fn kind_of(tokens: &[Token], needle: &str, text: &str) -> TokenKind {
-        let start = text.find(needle).unwrap_or_else(|| panic!("{needle:?} not in {text:?}"));
+        let start = text
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} not in {text:?}"));
         tokens
             .iter()
             .find(|token| token.range.start <= start && token.range.end > start)
@@ -2351,15 +2695,36 @@ mod tests {
     }
 
     const CORPUS: &[(&str, &str)] = &[
-        ("json", "{\"name\": \"gravity\", \"version\": 2, \"ok\": true, \"nested\": {\"level\": null}}"),
-        ("js", "// comment\nconst answer = 42;\nfunction greet(name) { return `hello ${name}`; }"),
-        ("rust", "fn main() { let x: u32 = 7; println!(\"hello {x}\"); }"),
-        ("python", "def greet(name):\n    return f\"hello {name}\"  # comment"),
-        ("sql", "SELECT id, name FROM users WHERE id = 1 AND active = true; -- note"),
-        ("html", "<div class=\"card\" data-id=\"7\">Hi &amp; bye</div>"),
+        (
+            "json",
+            "{\"name\": \"gravity\", \"version\": 2, \"ok\": true, \"nested\": {\"level\": null}}",
+        ),
+        (
+            "js",
+            "// comment\nconst answer = 42;\nfunction greet(name) { return `hello ${name}`; }",
+        ),
+        (
+            "rust",
+            "fn main() { let x: u32 = 7; println!(\"hello {x}\"); }",
+        ),
+        (
+            "python",
+            "def greet(name):\n    return f\"hello {name}\"  # comment",
+        ),
+        (
+            "sql",
+            "SELECT id, name FROM users WHERE id = 1 AND active = true; -- note",
+        ),
+        (
+            "html",
+            "<div class=\"card\" data-id=\"7\">Hi &amp; bye</div>",
+        ),
         ("css", ".card { color: #ff0000; margin: 4px 8px; }"),
         ("bash", "for f in *.txt; do echo \"$f\"; done  # loop"),
-        ("markdown", "# Heading\n\nSome **bold** text and a [link](https://example.com)."),
+        (
+            "markdown",
+            "# Heading\n\nSome **bold** text and a [link](https://example.com).",
+        ),
         ("unknown-language", "anything at all \\ \"unterminated"),
     ];
 
@@ -2369,8 +2734,14 @@ mod tests {
             let tokens = tokenize(Some(language), text);
             let mut cursor = 0;
             for token in &tokens {
-                assert_eq!(token.range.start, cursor, "{language}: gap/overlap at {token:?}");
-                assert!(token.range.end > token.range.start, "{language}: empty token");
+                assert_eq!(
+                    token.range.start, cursor,
+                    "{language}: gap/overlap at {token:?}"
+                );
+                assert!(
+                    token.range.end > token.range.start,
+                    "{language}: empty token"
+                );
                 cursor = token.range.end;
             }
             assert_eq!(cursor, text.len(), "{language}: tail not covered");
@@ -2403,17 +2774,23 @@ mod tests {
     fn json_keys_values_literals_and_numbers_are_distinguished() {
         let text = "{\"key\": \"value\", \"on\": true, \"n\": 2, \"nil\": null}";
         let tokens = tokenize(Some("json"), text);
-        assert_eq!(kind_of(&tokens, "\"key\"", text), TokenKind::Attr);
+        assert_eq!(kind_of(&tokens, "\"key\"", text), TokenKind::Key);
         assert_eq!(kind_of(&tokens, "\"value\"", text), TokenKind::String);
         assert_eq!(kind_of(&tokens, "true", text), TokenKind::Literal);
         assert_eq!(kind_of(&tokens, "2", text), TokenKind::Number);
         assert_eq!(kind_of(&tokens, "null", text), TokenKind::Literal);
 
         let runs = code_runs(Some("json"), text, &light());
-        let string = runs.iter().find(|run| &text[run.range.clone()] == "\"value\"").unwrap();
+        let string = runs
+            .iter()
+            .find(|run| &text[run.range.clone()] == "\"value\"")
+            .unwrap();
         assert!(!string.bold);
         assert_eq!(hex_of(string.color), "#880000");
-        let literal = runs.iter().find(|run| &text[run.range.clone()] == "true").unwrap();
+        let literal = runs
+            .iter()
+            .find(|run| &text[run.range.clone()] == "true")
+            .unwrap();
         assert_eq!(hex_of(literal.color), "#78a960");
     }
 
@@ -2449,7 +2826,10 @@ mod tests {
         assert_eq!(hex_of(keyword.color), "#444444");
 
         let editor = block_editor_code_runs(Some("js"), text, light().text_1, light().text_1);
-        assert!(editor.iter().all(|run| !run.bold), "highlights cannot set weight");
+        assert!(
+            editor.iter().all(|run| !run.bold),
+            "highlights cannot set weight"
+        );
         // `keyword` is not one of the editor's colour groups: it keeps the block's ink.
         assert_eq!(editor[0].color, light().text_1);
     }
@@ -2459,12 +2839,21 @@ mod tests {
         let text = "{\"key\": \"value\", \"on\": true}";
         let runs = block_editor_code_runs(Some("json"), text, light().text_1, light().text_1);
         assert_exact_partition(&runs, text);
-        let value = runs.iter().find(|run| &text[run.range.clone()] == "\"value\"").unwrap();
+        let value = runs
+            .iter()
+            .find(|run| &text[run.range.clone()] == "\"value\"")
+            .unwrap();
         assert_eq!(hex_of(value.color), "#880000");
-        let literal = runs.iter().find(|run| &text[run.range.clone()] == "true").unwrap();
+        let literal = runs
+            .iter()
+            .find(|run| &text[run.range.clone()] == "true")
+            .unwrap();
         assert_eq!(hex_of(literal.color), "#78a960");
         // Punctuation keeps the base ink in the editor.
-        let punct = runs.iter().find(|run| &text[run.range.clone()] == "{").unwrap();
+        let punct = runs
+            .iter()
+            .find(|run| &text[run.range.clone()] == "{")
+            .unwrap();
         assert_eq!(punct.color, light().text_1);
     }
 
@@ -2473,11 +2862,20 @@ mod tests {
         let text = "const answer = 42; // note";
         let runs = code_runs(Some("js"), text, &dark());
         assert_exact_partition(&runs, text);
-        let number = runs.iter().find(|run| &text[run.range.clone()] == "42").unwrap();
+        let number = runs
+            .iter()
+            .find(|run| &text[run.range.clone()] == "42")
+            .unwrap();
         assert_eq!(hex_of(number.color), "#e06c75");
-        let comment = runs.iter().find(|run| text[run.range.clone()].starts_with("//")).unwrap();
+        let comment = runs
+            .iter()
+            .find(|run| text[run.range.clone()].starts_with("//"))
+            .unwrap();
         assert_eq!(hex_of(comment.color), "#888888");
-        let keyword = runs.iter().find(|run| &text[run.range.clone()] == "const").unwrap();
+        let keyword = runs
+            .iter()
+            .find(|run| &text[run.range.clone()] == "const")
+            .unwrap();
         assert_eq!(keyword.color, dark().text_1);
         assert!(keyword.bold);
     }
@@ -2515,7 +2913,10 @@ mod tests {
         let mut state = MarkdownState::default();
         let line = "# Markdown spans";
         let spans = markdown_line_spans(line, &mut state, &syntax);
-        let marker = spans.iter().find(|span| &line[span.range.clone()] == "#").unwrap();
+        let marker = spans
+            .iter()
+            .find(|span| &line[span.range.clone()] == "#")
+            .unwrap();
         assert_eq!(marker.color, Some(syntax.text_3));
         // The heading ink/weight span covers the whole line (so the `#` markers inherit the bold);
         // the marker span then overrides their colour.
@@ -2535,18 +2936,36 @@ mod tests {
         let line = "Some **bold**, *italic*, ~~strike~~ and `code`.";
         let spans = markdown_line_spans(line, &mut state, &syntax);
 
-        let bold = spans.iter().find(|span| &line[span.range.clone()] == "bold").unwrap();
+        let bold = spans
+            .iter()
+            .find(|span| &line[span.range.clone()] == "bold")
+            .unwrap();
         assert_eq!(bold.weight, Some(FontWeight::BOLD));
-        let bold_marker = spans.iter().find(|span| &line[span.range.clone()] == "**").unwrap();
+        let bold_marker = spans
+            .iter()
+            .find(|span| &line[span.range.clone()] == "**")
+            .unwrap();
         assert_eq!(bold_marker.color, Some(syntax.text_3));
 
-        let italic = spans.iter().find(|span| &line[span.range.clone()] == "italic").unwrap();
+        let italic = spans
+            .iter()
+            .find(|span| &line[span.range.clone()] == "italic")
+            .unwrap();
         assert!(italic.italic);
-        let strike = spans.iter().find(|span| &line[span.range.clone()] == "strike").unwrap();
+        let strike = spans
+            .iter()
+            .find(|span| &line[span.range.clone()] == "strike")
+            .unwrap();
         assert!(strike.strikethrough);
-        let code = spans.iter().find(|span| &line[span.range.clone()] == "code").unwrap();
+        let code = spans
+            .iter()
+            .find(|span| &line[span.range.clone()] == "code")
+            .unwrap();
         assert_eq!(code.color, Some(syntax.deletion));
-        let backtick = spans.iter().find(|span| &line[span.range.clone()] == "`").unwrap();
+        let backtick = spans
+            .iter()
+            .find(|span| &line[span.range.clone()] == "`")
+            .unwrap();
         assert_eq!(backtick.color, Some(syntax.text_3));
     }
 
@@ -2574,7 +2993,10 @@ mod tests {
 
         let mut state = MarkdownState::default();
         let quote = markdown_line_spans("> A block quote line", &mut state, &syntax);
-        let marker = quote.iter().find(|span| &"> A block quote line"[span.range.clone()] == ">").unwrap();
+        let marker = quote
+            .iter()
+            .find(|span| &"> A block quote line"[span.range.clone()] == ">")
+            .unwrap();
         assert_eq!(marker.color, Some(syntax.text_3));
         let content = quote
             .iter()
@@ -2588,10 +3010,16 @@ mod tests {
         let syntax = SourceSyntax::from_theme(&light());
         let mut state = MarkdownState::default();
         let bullet = markdown_line_spans("- item", &mut state, &syntax);
-        let marker = bullet.iter().find(|span| &"- item"[span.range.clone()] == "-").unwrap();
+        let marker = bullet
+            .iter()
+            .find(|span| &"- item"[span.range.clone()] == "-")
+            .unwrap();
         assert_eq!(marker.color, Some(syntax.text_3));
         let ordered = markdown_line_spans("1. first", &mut state, &syntax);
-        let marker = ordered.iter().find(|span| &"1. first"[span.range.clone()] == "1.").unwrap();
+        let marker = ordered
+            .iter()
+            .find(|span| &"1. first"[span.range.clone()] == "1.")
+            .unwrap();
         assert_eq!(marker.color, Some(syntax.text_3));
         let rule = markdown_line_spans("---", &mut state, &syntax);
         assert_eq!(rule.len(), 1);
@@ -2605,7 +3033,10 @@ mod tests {
         let open = markdown_line_spans("```sql", &mut state, &syntax);
         assert_eq!(open.len(), 1);
         assert_eq!(&"```sql"[open[0].range.clone()], "```");
-        assert_eq!(state.fence.as_ref().unwrap().language.as_deref(), Some("sql"));
+        assert_eq!(
+            state.fence.as_ref().unwrap().language.as_deref(),
+            Some("sql")
+        );
 
         let code = "SELECT id FROM users WHERE id = 1;";
         let spans = markdown_line_spans(code, &mut state, &syntax);
@@ -2616,7 +3047,10 @@ mod tests {
             .unwrap();
         assert_eq!(keyword.color, Some(syntax.text_1));
         assert_eq!(keyword.weight, Some(FontWeight::BOLD));
-        let number = spans.iter().find(|span| &code[span.range.clone()] == "1").unwrap();
+        let number = spans
+            .iter()
+            .find(|span| &code[span.range.clone()] == "1")
+            .unwrap();
         assert_eq!(number.color, Some(syntax.deletion));
 
         let close = markdown_line_spans("```", &mut state, &syntax);
@@ -2669,6 +3103,262 @@ mod tests {
     }
 
     #[test]
+    fn code_palette_matches_the_measured_browser_values() {
+        // Every value below is the browser's computed `color` for the matching `.hljs-*` span in the
+        // original dev build (extracted into /tmp/web-syn/{light,dark}.json): light = YFM's theme,
+        // dark = the app's `index.css` remap. `comment` and `meta-string` are not remapped.
+        let light = CodePalette::from_theme(&Theme::new(ThemeMode::Light, Accent::Amber));
+        let dark_theme = Theme::new(ThemeMode::Dark, Accent::Amber);
+        let dark = CodePalette::from_theme(&dark_theme);
+        let rows: &[(Hsla, &str, Hsla, &str)] = &[
+            (light.comment, "#888888", dark.comment, "#888888"),
+            (light.string, "#880000", dark.string, "#e06c75"),
+            (light.section, "#880000", dark.section, "#e5c07b"),
+            (light.pseudo, "#bc6060", dark.pseudo, "#56b6c2"),
+            (light.literal, "#78a960", dark.literal, "#d19a66"),
+            (light.addition, "#397300", dark.addition, "#61afef"),
+            (light.meta, "#1f7199", dark.meta, "#c678dd"),
+            (light.meta_string, "#4d99bf", dark.meta_string, "#4d99bf"),
+            (light.base, "#444444", dark.base, ""),
+            (light.subst, "#444444", dark.subst, ""),
+        ];
+        for (light_value, light_hex, dark_value, dark_hex) in rows {
+            assert_eq!(hex_of(*light_value), *light_hex);
+            if dark_hex.is_empty() {
+                // Remapped to the theme's text-1 (`oklch(0.94 0.008 75)` in the browser).
+                assert_eq!(*dark_value, dark_theme.text_1);
+            } else {
+                assert_eq!(hex_of(*dark_value), *dark_hex);
+            }
+        }
+        assert!(light.dark == false && dark.dark);
+    }
+
+    #[test]
+    fn source_palette_matches_the_measured_codemirror_theme() {
+        // Computed styles from the original's source mode (`/tmp/web-syn/source-{light,dark}.json`).
+        let light_theme = Theme::new(ThemeMode::Light, Accent::Amber);
+        let dark_theme = Theme::new(ThemeMode::Dark, Accent::Amber);
+        let light = SourceSyntax::from_theme(&light_theme);
+        let dark = SourceSyntax::from_theme(&dark_theme);
+        // Sol tokens the theme maps: `--text-1/2/3` and `--link`.
+        assert_eq!(light.text_1, light_theme.text_1);
+        assert_eq!(light.text_2, light_theme.text_2);
+        assert_eq!(light.text_3, light_theme.text_3);
+        assert_eq!(light.link, light_theme.link);
+        assert_eq!(dark.text_3, dark_theme.text_3);
+        assert_eq!(dark.link, dark_theme.link);
+        // YFM's code tokens: `.cm-*` computed colours, `#888888` comments in both modes.
+        assert_eq!(hex_of(light.comment), "#888888");
+        assert_eq!(hex_of(dark.comment), "#888888");
+        assert_eq!(hex_of(light.deletion), "#880000");
+        assert_eq!(hex_of(dark.deletion), "#e06c75");
+        assert_eq!(hex_of(light.section), "#880000");
+        assert_eq!(hex_of(dark.section), "#e5c07b");
+        assert_eq!(hex_of(light.literal), "#78a960");
+        assert_eq!(hex_of(dark.literal), "#d19a66");
+        assert_eq!(hex_of(light.addition), "#397300");
+        assert_eq!(hex_of(dark.addition), "#61afef");
+        assert_eq!(hex_of(light.meta), "#1f7199");
+        assert_eq!(hex_of(dark.meta), "#c678dd");
+    }
+
+    #[test]
+    fn source_markdown_spans_match_the_measured_reference_lines() {
+        // The exact reference note's lines + the browser's computed styles per token (`source-light
+        // .json`): colours must come out token-for-token. This is the capture-independent evidence
+        // that the source surface paints what the CodeMirror theme paints.
+        let syntax = SourceSyntax::from_theme(&Theme::new(ThemeMode::Light, Accent::Amber));
+        let mut state = MarkdownState::default();
+        let line = "# Markdown spans";
+        let spans = markdown_line_spans(line, &mut state, &syntax);
+        let span = |text: &str| -> MarkdownSpan {
+            spans
+                .iter()
+                .find(|span| &line[span.range.clone()] == text)
+                .unwrap_or_else(|| panic!("no span covers {text:?}: {spans:?}"))
+                .clone()
+        };
+        let marker = span("#");
+        assert_eq!(marker.color, Some(syntax.text_3));
+        // The heading's bold/ink span covers the whole line, so the `#` markers inherit the weight
+        // (CodeMirror tags the heading node, with `HeaderMark` overriding only the colour).
+        let heading = spans
+            .iter()
+            .find(|span| span.range.start == 0 && span.weight == Some(FontWeight::BOLD))
+            .unwrap();
+        assert_eq!(heading.color, Some(syntax.text_1));
+        assert_eq!(heading.range, 0..line.len());
+    }
+
+    #[test]
+    fn measured_inline_source_runs_match_the_reference() {
+        let syntax = SourceSyntax::from_theme(&Theme::new(ThemeMode::Light, Accent::Amber));
+        let mut state = MarkdownState::default();
+        let line = "Some **bold**, *italic*, ~~strike~~, `inline code` and a [link](https://example.com) plus [[Wiki Link]].";
+        let spans = markdown_line_spans(line, &mut state, &syntax);
+        let find = |text: &str| {
+            spans
+                .iter()
+                .find(|span| &line[span.range.clone()] == text)
+                .cloned()
+        };
+        let strong_marker = find("**").expect("strong marker");
+        assert_eq!(strong_marker.color, Some(syntax.text_3));
+        assert_eq!(strong_marker.weight, Some(FontWeight::BOLD));
+        let bold = find("bold").expect("bold");
+        assert_eq!(bold.weight, Some(FontWeight::BOLD));
+        assert_eq!(bold.color, None, "strong text keeps the body ink");
+        let italic_marker = find("*").expect("emphasis marker");
+        assert_eq!(italic_marker.color, Some(syntax.text_3));
+        assert!(italic_marker.italic);
+        let italic = find("italic").expect("italic");
+        assert!(italic.italic && italic.weight.is_none());
+        let strike_marker = find("~~").expect("strike marker");
+        assert_eq!(strike_marker.color, Some(syntax.text_3));
+        assert!(strike_marker.strikethrough);
+        assert!(find("strike").expect("strike").strikethrough);
+        let inline_code = find("inline code").expect("inline code");
+        assert_eq!(inline_code.color, Some(syntax.deletion));
+        assert_eq!(hex_of(inline_code.color.unwrap()), "#880000");
+        let backtick = find("`").expect("code marker");
+        assert_eq!(backtick.color, Some(syntax.text_3));
+        let text = find("link").expect("link text");
+        assert_eq!(text.color, Some(syntax.link));
+        let url = find("https://example.com").expect("link url");
+        assert_eq!(url.color, Some(syntax.link));
+        let wiki = find("Wiki Link").expect("wiki link text");
+        assert_eq!(wiki.color, Some(syntax.link));
+        // The wiki link's outer brackets are the link colour; the inner pair is link punctuation.
+        // Bracket colours in order: the ordinary link's `[` is Markdown punctuation (`text_3`);
+        // the wiki link's outer `[` is the link, its inner `[` is punctuation.
+        let brackets = spans
+            .iter()
+            .filter(|span| &line[span.range.clone()] == "[")
+            .map(|span| span.color)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            brackets,
+            vec![Some(syntax.text_3), Some(syntax.link), Some(syntax.text_3)]
+        );
+    }
+
+    #[test]
+    fn measured_quote_list_and_fence_runs_match_the_reference() {
+        let syntax = SourceSyntax::from_theme(&Theme::new(ThemeMode::Light, Accent::Amber));
+        let mut state = MarkdownState::default();
+        let quote_line = "> A block quote line";
+        let spans = markdown_line_spans(quote_line, &mut state, &syntax);
+        let quote = spans
+            .iter()
+            .find(|span| &quote_line[span.range.clone()] == " A block quote line")
+            .unwrap();
+        assert_eq!(quote.color, Some(syntax.text_2));
+        let marker = spans
+            .iter()
+            .find(|span| &quote_line[span.range.clone()] == ">")
+            .unwrap();
+        assert_eq!(marker.color, Some(syntax.text_3));
+
+        let bullet_line = "- bullet item";
+        let mut state = MarkdownState::default();
+        let spans = markdown_line_spans(bullet_line, &mut state, &syntax);
+        assert_eq!(
+            spans
+                .iter()
+                .find(|span| &bullet_line[span.range.clone()] == "-")
+                .unwrap()
+                .color,
+            Some(syntax.text_3)
+        );
+        let ordered_line = "1. numbered item";
+        let mut state = MarkdownState::default();
+        let spans = markdown_line_spans(ordered_line, &mut state, &syntax);
+        assert_eq!(
+            spans
+                .iter()
+                .find(|span| &ordered_line[span.range.clone()] == "1.")
+                .unwrap()
+                .color,
+            Some(syntax.text_3)
+        );
+
+        // ```sql: the fence run is text_3; the info string is `labelName` (no theme rule → body ink).
+        let fence_line = "```sql";
+        let mut state = MarkdownState::default();
+        let spans = markdown_line_spans(fence_line, &mut state, &syntax);
+        assert_eq!(&fence_line[spans[0].range.clone()], "```");
+        assert_eq!(spans[0].color, Some(syntax.text_3));
+        assert!(
+            spans.iter().all(|span| span.range.start != 3),
+            "the language label is unstyled"
+        );
+
+        // The SQL body: keywords bold body ink, numbers deletion, comment `#888888`.
+        let sql = "SELECT id, name FROM users WHERE id = 1 AND active = true; -- note";
+        let spans = markdown_line_spans(sql, &mut state, &syntax);
+        let keyword = spans
+            .iter()
+            .find(|span| &sql[span.range.clone()] == "SELECT")
+            .unwrap();
+        assert_eq!(keyword.color, Some(syntax.text_1));
+        assert_eq!(keyword.weight, Some(FontWeight::BOLD));
+        let number = spans
+            .iter()
+            .find(|span| &sql[span.range.clone()] == "1")
+            .unwrap();
+        assert_eq!(number.color, Some(syntax.deletion));
+        let literal = spans
+            .iter()
+            .find(|span| &sql[span.range.clone()] == "true")
+            .unwrap();
+        assert_eq!(literal.color, Some(syntax.literal));
+        let comment = spans
+            .iter()
+            .find(|span| &sql[span.range.clone()] == "-- note")
+            .unwrap();
+        assert_eq!(comment.color, Some(syntax.comment));
+    }
+
+    #[test]
+    fn measured_json_source_runs_match_the_reference() {
+        let syntax = SourceSyntax::from_theme(&Theme::new(ThemeMode::Light, Accent::Amber));
+        let mut state = MarkdownState::default();
+        markdown_line_spans("```json", &mut state, &syntax);
+        let json =
+            "{\"name\": \"gravity\", \"version\": 2, \"ok\": true, \"nested\": {\"level\": null}}";
+        let spans = markdown_line_spans(json, &mut state, &syntax);
+        let find = |text: &str| {
+            spans
+                .iter()
+                .find(|span| &json[span.range.clone()] == text)
+                .cloned()
+        };
+        assert_eq!(
+            find("\"gravity\"").expect("string").color,
+            Some(syntax.deletion)
+        );
+        assert_eq!(find("2").expect("number").color, Some(syntax.deletion));
+        assert_eq!(find("true").expect("literal").color, Some(syntax.literal));
+        assert_eq!(find("null").expect("literal").color, Some(syntax.literal));
+        // JSON keys are `hljs-attr` → body ink in the CodeMirror theme.
+        assert_eq!(find("\"name\"").expect("key").color, Some(syntax.text_1));
+    }
+
+    #[test]
+    fn source_syntax_detect_falls_back_without_a_known_accent() {
+        // A selection wash whose RGB matches no swatch (a future theme, or a transparent value)
+        // keeps the amber link ink and the correct light/dark split instead of panicking.
+        let theme = Theme::new(ThemeMode::Light, Accent::Amber);
+        let odd_wash = Hsla::from(rgb(0x123456));
+        let detected = SourceSyntax::detect(theme.text_1, odd_wash);
+        assert_eq!(detected, SourceSyntax::from_theme(&theme));
+        // Mid-lightness ink counts as dark; the two real `--text-1` values are far apart.
+        assert!(SourceSyntax::detect(gpui::white(), gpui::black()).dark);
+        assert!(!SourceSyntax::detect(gpui::black(), gpui::white()).dark);
+    }
+
+    #[test]
     fn source_embedded_code_uses_the_codemirror_token_rules() {
         let syntax = SourceSyntax::from_theme(&light());
         let text = "const answer = 42; // note";
@@ -2679,10 +3369,16 @@ mod tests {
             cursor = run.range.end;
         }
         assert_eq!(cursor, text.len());
-        let keyword = runs.iter().find(|run| &text[run.range.clone()] == "const").unwrap();
+        let keyword = runs
+            .iter()
+            .find(|run| &text[run.range.clone()] == "const")
+            .unwrap();
         assert!(keyword.bold);
         assert_eq!(keyword.color, syntax.text_1);
-        let number = runs.iter().find(|run| &text[run.range.clone()] == "42").unwrap();
+        let number = runs
+            .iter()
+            .find(|run| &text[run.range.clone()] == "42")
+            .unwrap();
         assert_eq!(number.color, syntax.deletion);
         let comment = runs
             .iter()

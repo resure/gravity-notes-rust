@@ -220,7 +220,8 @@ pub fn gap_between(
     // A numbered list followed by a bulleted one (or the reverse) at the same depth is two lists in
     // Markdown, with the end-of-list margin between them.
     let cross_list = prev_depth == next_depth
-        && ((prev_type == BlockType::Numbered && matches!(next_type, BlockType::Bulleted | BlockType::Todo))
+        && ((prev_type == BlockType::Numbered
+            && matches!(next_type, BlockType::Bulleted | BlockType::Todo))
             || (matches!(prev_type, BlockType::Bulleted | BlockType::Todo)
                 && next_type == BlockType::Numbered));
     if cross_list {
@@ -307,7 +308,8 @@ pub fn style_for(block: &Block, options: &super::BlockEditorOptions) -> BlockSty
         BlockType::Callout => {
             // `.callout-wrap { padding: 16px 16px 16px 12px }`, icon 20px + 8px gap, then `.content`
             // (whose own vertical padding is zeroed inside the callout) and its 2px sides.
-            style.text_left = CALLOUT_PAD_LEFT + CALLOUT_ICON_SIZE + CALLOUT_ICON_GAP + CONTENT_PAD_X;
+            style.text_left =
+                CALLOUT_PAD_LEFT + CALLOUT_ICON_SIZE + CALLOUT_ICON_GAP + CONTENT_PAD_X;
             style.text_right = 16.0 + CONTENT_PAD_X;
             style.text_top = CALLOUT_PAD_Y;
             style.text_bottom = CALLOUT_PAD_Y;

@@ -26,10 +26,7 @@ pub fn render(
     cx: &mut Context<GravityNotes>,
 ) -> AnyElement {
     let theme = state.theme.clone();
-    let card = div()
-        .flex()
-        .flex_col()
-        .child(card_content(&theme));
+    let card = div().flex().flex_col().child(card_content(&theme));
     chrome::frame(&theme, chrome::W_ABOUT, card, viewport, cx)
 }
 

@@ -5,9 +5,9 @@
 //! Markdown block model and pixel-for-pixel Sol design.
 
 mod actions;
-mod editor;
 mod app;
 mod assets;
+mod editor;
 mod fonts;
 mod icons;
 mod prefs;
@@ -49,7 +49,11 @@ fn main() {
             KeyBinding::new("end", text_input::End, Some("TextInput")),
             KeyBinding::new("enter", text_input::Submit, Some("TextInput")),
             KeyBinding::new("escape", text_input::Escape, Some("TextInput")),
-            KeyBinding::new("ctrl-cmd-space", text_input::ShowCharacterPalette, Some("TextInput")),
+            KeyBinding::new(
+                "ctrl-cmd-space",
+                text_input::ShowCharacterPalette,
+                Some("TextInput"),
+            ),
             // App-level shortcuts (the original's global bindings; see gn_core::shortcuts).
             KeyBinding::new("cmd-l", actions::FocusSearch, None),
             KeyBinding::new("cmd-n", actions::NewNote, None),
@@ -205,31 +209,31 @@ pub fn open_app_window(
             #[cfg(debug_assertions)]
             if first_window {
                 if let Ok(script) = std::env::var("GN_DEBUG") {
-                let this = view.downgrade();
-                cx.spawn(async move |cx: &mut gpui::AsyncApp| {
-                    // `GN_DEBUG_DELAY_MS` defers the script until the workspace snapshot has landed
-                    // (overlays opened earlier are closed by the restored note's open path).
-                    let delay_ms = std::env::var("GN_DEBUG_DELAY_MS")
-                        .ok()
-                        .and_then(|value| value.parse::<u64>().ok())
-                        .unwrap_or(900);
-                    let timer = cx
-                        .background_executor()
-                        .timer(std::time::Duration::from_millis(delay_ms));
-                    timer.await;
-                    for command in script.split(',') {
-                        let command = command.trim().to_string();
-                        if command.is_empty() {
-                            continue;
-                        }
-                        let _ = this.update(cx, |this, cx| this.debug_apply(&command, cx));
+                    let this = view.downgrade();
+                    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                        // `GN_DEBUG_DELAY_MS` defers the script until the workspace snapshot has landed
+                        // (overlays opened earlier are closed by the restored note's open path).
+                        let delay_ms = std::env::var("GN_DEBUG_DELAY_MS")
+                            .ok()
+                            .and_then(|value| value.parse::<u64>().ok())
+                            .unwrap_or(900);
                         let timer = cx
                             .background_executor()
-                            .timer(std::time::Duration::from_millis(260));
+                            .timer(std::time::Duration::from_millis(delay_ms));
                         timer.await;
-                    }
-                })
-                .detach();
+                        for command in script.split(',') {
+                            let command = command.trim().to_string();
+                            if command.is_empty() {
+                                continue;
+                            }
+                            let _ = this.update(cx, |this, cx| this.debug_apply(&command, cx));
+                            let timer = cx
+                                .background_executor()
+                                .timer(std::time::Duration::from_millis(260));
+                            timer.await;
+                        }
+                    })
+                    .detach();
                 }
             }
             view

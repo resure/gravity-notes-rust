@@ -92,23 +92,25 @@ fn group_section(
     group: &'static str,
     rows: &[&'static gn_core::shortcuts::ShortcutDescriptor],
 ) -> impl IntoElement {
-    let mut section = div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .mb(px(6.0))
-                .pb(px(8.0))
-                .border_b_1()
-                .border_color(theme.line)
-                .text_size(px(tokens::FS_LABEL))
-                .line_height(px(tokens::LH_LABEL))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.text_3)
-                .child(group),
-        );
+    let mut section = div().flex().flex_col().child(
+        div()
+            .mb(px(6.0))
+            .pb(px(8.0))
+            .border_b_1()
+            .border_color(theme.line)
+            .text_size(px(tokens::FS_LABEL))
+            .line_height(px(tokens::LH_LABEL))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(theme.text_3)
+            .child(group),
+    );
     for shortcut in rows {
-        let mut keys = div().flex().flex_row().items_center().gap(px(4.0)).flex_none();
+        let mut keys = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .flex_none();
         for chord in shortcut.chords() {
             keys = keys.child(chrome::kbd_cap(theme, &chord));
         }

@@ -125,7 +125,10 @@ pub fn row(theme: &Theme, id: impl Into<ElementId>, data: &MenuItemData) -> Stat
     let t = theme.clone();
     let text_color = if data.danger { t.danger } else { t.text_1 };
     let hint_color = if data.danger {
-        Hsla { a: 0.75, ..t.danger }
+        Hsla {
+            a: 0.75,
+            ..t.danger
+        }
     } else {
         t.text_3
     };
@@ -212,8 +215,7 @@ pub fn list(
     entries: &[MenuEntry],
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let on_select: std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)> =
-        std::rc::Rc::new(on_select);
+    let on_select: std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)> = std::rc::Rc::new(on_select);
     let mut container = div().flex().flex_col();
     for (index, entry) in entries.iter().enumerate() {
         match entry {

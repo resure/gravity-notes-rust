@@ -7,7 +7,9 @@
 use std::ops::Range;
 
 use gn_core::types::NoteMeta;
-use gn_core::wiki_links::{SUGGEST_LIMIT, normalize_target, suggest_wiki_targets, wiki_link_target_for};
+use gn_core::wiki_links::{
+    SUGGEST_LIMIT, normalize_target, suggest_wiki_targets, wiki_link_target_for,
+};
 
 /// One row of the `[[` picker: a note, or the trailing "Create …" row.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,10 +63,9 @@ pub fn suggest_items(query: &str, notes: &[NoteMeta], from_id: &str) -> Vec<Wiki
 pub fn insert_target(item: &WikiSuggestItem, notes: &[NoteMeta]) -> String {
     match item {
         WikiSuggestItem::Note(note) => wiki_link_target_for(note, notes),
-        WikiSuggestItem::Create(title) => title
-            .replace(['[', ']', '|', '\n'], "")
-            .trim()
-            .to_string(),
+        WikiSuggestItem::Create(title) => {
+            title.replace(['[', ']', '|', '\n'], "").trim().to_string()
+        }
     }
 }
 
@@ -147,7 +148,11 @@ mod tests {
             note("Work/Weekly Review.md", "Weekly Review", 4),
             note("Recipes/Weeknight Ramen.md", "Weeknight Ramen", 3),
             note("Inbox.md", "Inbox", 2),
-            note("Learning/SQL Performance Notes.md", "SQL Performance Notes", 1),
+            note(
+                "Learning/SQL Performance Notes.md",
+                "SQL Performance Notes",
+                1,
+            ),
         ]
     }
 
@@ -190,9 +195,11 @@ mod tests {
     #[test]
     fn an_exact_title_match_has_no_create_row() {
         let items = suggest_items("weekly review", &notes(), "Inbox.md");
-        assert!(!items
-            .iter()
-            .any(|item| matches!(item, WikiSuggestItem::Create(_))));
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item, WikiSuggestItem::Create(_)))
+        );
         // …and the exact match ranks first.
         if let WikiSuggestItem::Note(note) = &items[0] {
             assert_eq!(note.title, "Weekly Review");
@@ -226,7 +233,10 @@ mod tests {
             .find(|item| matches!(item, WikiSuggestItem::Note(_)))
             .unwrap();
         let target = insert_target(&item, &list);
-        assert!(target.contains('/'), "duplicate titles need a folder path: {target}");
+        assert!(
+            target.contains('/'),
+            "duplicate titles need a folder path: {target}"
+        );
     }
 
     #[test]

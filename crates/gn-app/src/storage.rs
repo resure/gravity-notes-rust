@@ -38,9 +38,7 @@ impl WorkspaceEntry {
 
 /// A folder path's stable workspace id (trailing separators stripped so re-picks dedupe).
 pub fn workspace_id_for_path(path: &str) -> String {
-    let normalized = path
-        .trim_end_matches(['/', '\\'])
-        .to_string();
+    let normalized = path.trim_end_matches(['/', '\\']).to_string();
     let normalized = if normalized.is_empty() {
         path.to_string()
     } else {

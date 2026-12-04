@@ -1389,10 +1389,7 @@ pub fn render_thumbnail(
         .and_then(|cache| cache.stores.get(&store_id(store)))
         .and_then(|store_cache| store_cache.entries.get(reference))
         .map(|entry| match &entry.state {
-            EntryState::Ready(loaded) => PlaceholderKind::Ready(
-                loaded.image.clone(),
-                loaded.size,
-            ),
+            EntryState::Ready(loaded) => PlaceholderKind::Ready(loaded.image.clone(), loaded.size),
             EntryState::Failed(message) => PlaceholderKind::Failed(message.clone()),
             EntryState::Loading => PlaceholderKind::Loading,
         })
@@ -1400,13 +1397,12 @@ pub fn render_thumbnail(
 
     match state {
         PlaceholderKind::Ready(image, decode_size) => {
-            let zoom =
-                default_zoom_handler(
-                    image.clone(),
-                    decode_size,
-                    reference.to_string(),
-                    alt.to_string(),
-                );
+            let zoom = default_zoom_handler(
+                image.clone(),
+                decode_size,
+                reference.to_string(),
+                alt.to_string(),
+            );
             gpui::img(image)
                 .id(gpui::ElementId::Name(
                     format!("attachment-thumb-{reference}").into(),

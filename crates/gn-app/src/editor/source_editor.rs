@@ -1357,7 +1357,9 @@ impl MarkdownCache {
                 .lines
                 .last()
                 .and_then(|cached| cached.fence_after.clone());
-            let mut state = syntax::MarkdownState { fence: fence_before };
+            let mut state = syntax::MarkdownState {
+                fence: fence_before,
+            };
             let spans = if text.len() <= MAX_HIGHLIGHT_LINE {
                 syntax::markdown_line_spans(text, &mut state, syntax)
             } else {
@@ -3869,9 +3871,11 @@ mod tests {
 
         let heading = cache.line_spans(&buffer, 0, &syntax);
         assert_eq!(cache.lines.len(), 1, "only the requested line is tokenized");
-        assert!(heading
-            .iter()
-            .any(|span| span.weight == Some(FontWeight::BOLD)));
+        assert!(
+            heading
+                .iter()
+                .any(|span| span.weight == Some(FontWeight::BOLD))
+        );
 
         let code = cache.line_spans(&buffer, 3, &syntax);
         assert_eq!(cache.lines.len(), 4);
@@ -3880,7 +3884,10 @@ mod tests {
             "a Rust number is coloured in the fence: {code:?}"
         );
         assert_eq!(
-            cache.lines[2].fence_after.as_ref().and_then(|fence| fence.language.as_deref()),
+            cache.lines[2]
+                .fence_after
+                .as_ref()
+                .and_then(|fence| fence.language.as_deref()),
             Some("rust")
         );
         cache.line_spans(&buffer, 4, &syntax);
@@ -3914,8 +3921,10 @@ mod tests {
         // Mutate the buffer without telling the cache (the hash check is the safety net).
         buffer.replace(0..5, "# Heading");
         let spans = cache.line_spans(&buffer, 0, &syntax);
-        assert!(spans
-            .iter()
-            .any(|span| span.weight == Some(FontWeight::BOLD)));
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.weight == Some(FontWeight::BOLD))
+        );
     }
 }

@@ -12,8 +12,8 @@
 
 use std::rc::Rc;
 
-use gpui::App;
 use gn_core::types::NoteMeta;
+use gpui::App;
 
 use crate::storage::Store;
 

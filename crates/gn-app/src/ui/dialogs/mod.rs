@@ -252,5 +252,3 @@ pub fn render(
         }
     })
 }
-
-

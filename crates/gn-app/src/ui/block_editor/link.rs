@@ -130,9 +130,15 @@ mod tests {
         let doc = doc("a <a href=\"https://x.y\">link</a> b");
         // Plain text: "a link b" — the link is 2..6.
         assert_eq!(link_at(&doc, 1), None);
-        assert_eq!(link_at(&doc, 2).map(|span| span.href), Some("https://x.y".into()));
+        assert_eq!(
+            link_at(&doc, 2).map(|span| span.href),
+            Some("https://x.y".into())
+        );
         assert_eq!(link_at(&doc, 4).map(|span| span.text), Some("link".into()));
-        assert_eq!(link_at(&doc, 6).map(|span| span.href), Some("https://x.y".into()));
+        assert_eq!(
+            link_at(&doc, 6).map(|span| span.href),
+            Some("https://x.y".into())
+        );
         assert_eq!(link_at(&doc, 7), None);
     }
 
@@ -154,7 +160,10 @@ mod tests {
         );
         // A selection that starts in the link and ends outside it is a NEW link, not an edit.
         assert_eq!(link_for_selection(&doc, 2..6), None);
-        assert_eq!(link_for_selection(&doc, 3..3).map(|span| span.href), Some("https://x.y".into()));
+        assert_eq!(
+            link_for_selection(&doc, 3..3).map(|span| span.href),
+            Some("https://x.y".into())
+        );
     }
 
     #[test]

@@ -4,27 +4,25 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AsyncApp, Context, Entity, Focusable as _, IntoElement, Render, SharedString, Task,
-    WeakEntity, Window, WindowAppearance, div, prelude::*, px,
+    AsyncApp, Context, Entity, Focusable as _, IntoElement, Render, SharedString, Task, WeakEntity,
+    Window, WindowAppearance, div, prelude::*, px,
 };
 
 use gn_core::metadata::order_notes;
-use gn_core::storage::watch::{FolderWatcher, watch_folder};
 use gn_core::storage::FileSystemNoteStore;
+use gn_core::storage::watch::{FolderWatcher, watch_folder};
 use gn_core::tree::{FolderDisclosureMode, FolderRow, build_folder_tree, notes_in_folder};
 use gn_core::types::{NoteMeta, NotesMetadata, OtherFile, SortMode};
 
+use crate::editor::source_editor::{SourceEditor, SourceEditorOptions, SourceEditorTheme};
 use crate::prefs::{
     AppPrefs, FontPref, PersistedState, ThemePref, WidthPref, WorkspaceUiState,
     effective_editor_font, effective_text_width,
 };
 use crate::storage::{Store, WorkspaceEntry, load_workspaces, probe_folder, touch_workspace};
 use crate::theme::{self, Accent, EditorFont, TextWidth, Theme, ThemeMode};
-use crate::editor::source_editor::{
-    SourceEditor, SourceEditorOptions, SourceEditorTheme,
-};
-use crate::ui::block_editor::{BlockEditor, BlockEditorOptions};
 use crate::ui;
+use crate::ui::block_editor::{BlockEditor, BlockEditorOptions};
 use crate::widgets::text_input::{InputStyle, TextInput};
 
 /// Which surface the open note is showing.
@@ -369,9 +367,8 @@ impl GravityNotes {
             _save_task: None,
         };
 
-        this._appearance_subscription = Some(cx.observe_window_appearance(
-            window,
-            |this, window, cx| {
+        this._appearance_subscription =
+            Some(cx.observe_window_appearance(window, |this, window, cx| {
                 let dark = matches!(
                     window.appearance(),
                     WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -382,8 +379,7 @@ impl GravityNotes {
                         this.apply_theme(cx);
                     }
                 }
-            },
-        ));
+            }));
         if let Some(id) = last {
             if let Some(entry) = this.workspaces.iter().find(|entry| entry.id == id).cloned() {
                 let store = Self::open_store(&entry);
@@ -473,9 +469,7 @@ impl GravityNotes {
             TextInput::new(style, cx)
                 .placeholder("Untitled")
                 .on_submit(move |window, cx| {
-                    let _ = app.update(cx, |this, cx| {
-                        this.commit_title_and_focus_body(window, cx)
-                    });
+                    let _ = app.update(cx, |this, cx| this.commit_title_and_focus_body(window, cx));
                 })
                 .on_escape(move |_window, cx| {
                     let _ = app2.update(cx, |this, cx| {
@@ -577,11 +571,8 @@ impl GravityNotes {
                 }
                 match (snapshot, metadata, probe) {
                     (Ok(snapshot), Ok(metadata), Ok(true)) => {
-                        let live_ids: Vec<String> = snapshot
-                            .notes
-                            .iter()
-                            .map(|note| note.id.clone())
-                            .collect();
+                        let live_ids: Vec<String> =
+                            snapshot.notes.iter().map(|note| note.id.clone()).collect();
                         active.notes = snapshot.notes;
                         active.folders = snapshot.folders;
                         active.files = snapshot.files;
@@ -597,7 +588,9 @@ impl GravityNotes {
                         // Restore the sidecar's open note when nothing is open in this window, unless
                         // this window was asked for a specific note.
                         if this.session.is_none() && this.pending_open_note.is_none() {
-                            if let Some(active_id) = this.active.as_ref().and_then(|a| a.metadata.active.clone()) {
+                            if let Some(active_id) =
+                                this.active.as_ref().and_then(|a| a.metadata.active.clone())
+                            {
                                 if this.active.as_ref().is_some_and(|a| {
                                     a.notes.iter().any(|note| note.id == active_id)
                                 }) {
@@ -665,21 +658,16 @@ impl GravityNotes {
                         let session_content = note.content.clone();
                         // A note whose Markdown the block model cannot represent exactly opens on
                         // the source surface — the file is never rewritten to fit the editor.
-                        let (mode, forced_source) =
-                            if this.note_opens_as_markdown(&note.meta.id) {
-                                let blocks =
-                                    gn_core::markdown::markdown_to_blocks(&note.content);
-                                if gn_core::markdown::is_round_trip_stable(
-                                    &note.content,
-                                    &blocks,
-                                ) {
-                                    (EditorMode::Blocks, false)
-                                } else {
-                                    (EditorMode::Source, true)
-                                }
+                        let (mode, forced_source) = if this.note_opens_as_markdown(&note.meta.id) {
+                            let blocks = gn_core::markdown::markdown_to_blocks(&note.content);
+                            if gn_core::markdown::is_round_trip_stable(&note.content, &blocks) {
+                                (EditorMode::Blocks, false)
                             } else {
-                                (EditorMode::Source, false)
-                            };
+                                (EditorMode::Source, true)
+                            }
+                        } else {
+                            (EditorMode::Source, false)
+                        };
                         this.session = Some(NoteSession {
                             meta: note.meta.clone(),
                             content: note.content,
@@ -698,12 +686,15 @@ impl GravityNotes {
                         this.mode_focus_pending = true;
                         // Warm the attachment-image cache for this note.
                         if let Some(active) = &this.active {
-                            let refs =
-                                crate::ui::images::markdown_image_refs(&session_content);
+                            let refs = crate::ui::images::markdown_image_refs(&session_content);
                             crate::ui::images::prefetch(cx, &active.store, &refs);
                         }
                         // Keep the title field in sync (the source of truth is the file name).
-                        let title = this.session.as_ref().map(|s| s.meta.title.clone()).unwrap_or_default();
+                        let title = this
+                            .session
+                            .as_ref()
+                            .map(|s| s.meta.title.clone())
+                            .unwrap_or_default();
                         let input = this.title_input.clone();
                         let _ = input.update(cx, |input, cx| input.set_text(title, cx));
                         this.save_state = SaveState::Saved;
@@ -842,11 +833,8 @@ impl GravityNotes {
                     this.clear_search(cx);
                     if let Some(active) = &mut this.active {
                         let now = crate::storage::now_ms();
-                        active.metadata = gn_core::metadata::with_created_stamp(
-                            &active.metadata,
-                            &meta.id,
-                            now,
-                        );
+                        active.metadata =
+                            gn_core::metadata::with_created_stamp(&active.metadata, &meta.id, now);
                     }
                     this.load_snapshot_with_window(cx);
                     this.open_note(meta.id, cx);
@@ -864,7 +852,9 @@ impl GravityNotes {
         };
         let store = Arc::clone(&active.store);
         let this = cx.entity().downgrade();
-        let task = cx.background_executor().spawn(async move { store.get_all() });
+        let task = cx
+            .background_executor()
+            .spawn(async move { store.get_all() });
         cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| match result {
@@ -1047,10 +1037,7 @@ impl GravityNotes {
         let Some(override_) = active.metadata.appearances.get(&session.meta.id) else {
             return (None, None);
         };
-        (
-            override_.editor_font.clone(),
-            override_.text_width.clone(),
-        )
+        (override_.editor_font.clone(), override_.text_width.clone())
     }
 
     pub fn editor_font(&self) -> EditorFont {
@@ -1066,8 +1053,8 @@ impl GravityNotes {
     pub fn apply_theme(&mut self, cx: &mut Context<Self>) {
         let mode = self.prefs.theme.resolve(self.system_dark);
         let accent = self.effective_accent();
-        self.theme = Theme::new(mode, accent)
-            .with_appearance(self.editor_font(), self.text_width());
+        self.theme =
+            Theme::new(mode, accent).with_appearance(self.editor_font(), self.text_width());
         // Text fields own their colours, so a theme/font change has to restyle them too.
         let title_style = self.title_style();
         let title = self.title_input.clone();
@@ -1236,7 +1223,6 @@ impl GravityNotes {
 
 impl Render for GravityNotes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-
         self.ensure_title_blur(window, cx);
         self.ensure_source_editor(window, cx);
         self.ensure_block_editor(window, cx);
@@ -1289,8 +1275,7 @@ impl Render for GravityNotes {
                             self.begin_new_subfolder(parent.to_string(), window, cx)
                         }
                         _ => {
-                            if let Some(note_id) =
-                                self.session.as_ref().map(|s| s.meta.id.clone())
+                            if let Some(note_id) = self.session.as_ref().map(|s| s.meta.id.clone())
                             {
                                 self.begin_rename_note(note_id, window, cx);
                             }
@@ -1326,38 +1311,130 @@ impl Render for GravityNotes {
             .font_family(theme::UI_FONT)
             .text_size(px(theme::FS_UI))
             .line_height(px(theme::LH_UI))
-            .on_action(cx.listener(|this, _: &crate::actions::FocusSearch, window, cx| this.on_focus_search(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::NewNote, window, cx| this.on_new_note(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::ToggleSidebar, window, cx| this.on_toggle_sidebar(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::ToggleRail, window, cx| this.on_toggle_rail(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::PeekSidebar, window, cx| this.on_peek_sidebar(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::OpenSettings, window, cx| this.on_open_settings(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::OpenShortcuts, window, cx| this.on_open_shortcuts(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::OpenWorkspaces, window, cx| this.on_open_workspaces(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::OpenNoteAppearance, window, cx| this.on_open_note_appearance(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::TogglePreview, window, cx| this.on_toggle_preview(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::ToggleSourceMode, window, cx| this.on_toggle_source(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::SaveNote, window, cx| this.on_save(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::Escape, window, cx| this.on_escape(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::SelectNextNote, window, cx| this.on_select_next(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::SelectPrevNote, window, cx| this.on_select_prev(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::HistoryBack, window, cx| this.on_history_back(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::HistoryForward, window, cx| this.on_history_forward(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::RenameNote, window, cx| this.on_rename_note(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::DuplicateNote, window, cx| this.on_duplicate_note(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::MoveSelected, _window, cx| this.on_move_selected(cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::TrashNote, window, cx| this.on_trash_note(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::ToggleTheme, window, cx| this.on_toggle_theme(window, cx)));
+            .on_action(
+                cx.listener(|this, _: &crate::actions::FocusSearch, window, cx| {
+                    this.on_focus_search(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::NewNote, window, cx| {
+                    this.on_new_note(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ToggleSidebar, window, cx| {
+                    this.on_toggle_sidebar(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ToggleRail, window, cx| {
+                    this.on_toggle_rail(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::PeekSidebar, window, cx| {
+                    this.on_peek_sidebar(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenSettings, window, cx| {
+                    this.on_open_settings(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenShortcuts, window, cx| {
+                    this.on_open_shortcuts(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenWorkspaces, window, cx| {
+                    this.on_open_workspaces(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenNoteAppearance, window, cx| {
+                    this.on_open_note_appearance(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::TogglePreview, window, cx| {
+                    this.on_toggle_preview(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ToggleSourceMode, window, cx| {
+                    this.on_toggle_source(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SaveNote, window, cx| {
+                    this.on_save(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::actions::Escape, window, cx| {
+                this.on_escape(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SelectNextNote, window, cx| {
+                    this.on_select_next(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SelectPrevNote, window, cx| {
+                    this.on_select_prev(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::HistoryBack, window, cx| {
+                    this.on_history_back(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::HistoryForward, window, cx| {
+                    this.on_history_forward(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::RenameNote, window, cx| {
+                    this.on_rename_note(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::DuplicateNote, window, cx| {
+                    this.on_duplicate_note(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::MoveSelected, _window, cx| {
+                    this.on_move_selected(cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::TrashNote, window, cx| {
+                    this.on_trash_note(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ToggleTheme, window, cx| {
+                    this.on_toggle_theme(window, cx)
+                }),
+            );
 
         let mut root: gpui::AnyElement = match &self.active {
             Some(active) if active.ready => root
                 .child(ui::top_bar::render(self, viewport, cx))
                 .child(ui::workspace_body::render(self, viewport, cx))
                 .into_any_element(),
-            Some(_) | None => root.child(ui::folder_gate::render(self, cx)).into_any_element(),
+            Some(_) | None => root
+                .child(ui::folder_gate::render(self, cx))
+                .into_any_element(),
         };
         if let Some(menu) = ui::menu_render::render(self, viewport, cx) {
-            root = div().size_full().child(root).child(gpui::deferred(menu)).into_any_element();
+            root = div()
+                .size_full()
+                .child(root)
+                .child(gpui::deferred(menu))
+                .into_any_element();
         }
         if let Some(dialog) = ui::dialogs::render(self, viewport, cx) {
             root = div()
@@ -1444,10 +1521,14 @@ pub mod format {
         if then.date_naive() == now.date_naive() {
             format!("{:02}:{:02}", then.hour(), then.minute())
         } else {
-            format!("{:02}.{:02}.{:02}", then.day(), then.month(), then.year() % 100)
+            format!(
+                "{:02}.{:02}.{:02}",
+                then.day(),
+                then.month(),
+                then.year() % 100
+            )
         }
     }
-
 }
 
 impl GravityNotes {
@@ -1575,7 +1656,6 @@ impl GravityNotes {
     }
 }
 
-
 impl GravityNotes {
     pub fn open_menu(&mut self, kind: MenuKind, cx: &mut Context<Self>) {
         self.open_dialog = None;
@@ -1645,7 +1725,6 @@ impl GravityNotes {
         cx.notify();
     }
 }
-
 
 impl GravityNotes {
     /// The title field's typography follows the note's editor font.
@@ -1771,10 +1850,13 @@ impl GravityNotes {
         let generation = self.save_generation;
         let this = cx.entity().downgrade();
         cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let timer = cx.background_executor().timer(std::time::Duration::from_millis(600));
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(600));
             timer.await;
             let _ = this.update(cx, |this, cx| {
-                if this.save_generation == generation && this.session.as_ref().is_some_and(|s| s.dirty)
+                if this.save_generation == generation
+                    && this.session.as_ref().is_some_and(|s| s.dirty)
                 {
                     this.save_now(cx);
                 }
@@ -1828,9 +1910,8 @@ impl GravityNotes {
                         if let Some(active) = &mut this.active {
                             if let Some(row) = active.notes.iter_mut().find(|note| note.id == id) {
                                 row.updated_at = meta.updated_at;
-                                row.preview = Some(gn_core::note_text::preview_for_file(
-                                    &id, &content,
-                                ));
+                                row.preview =
+                                    Some(gn_core::note_text::preview_for_file(&id, &content));
                             }
                         }
                         this.save_state = SaveState::Saved;
@@ -1893,7 +1974,9 @@ impl GravityNotes {
         };
         let store = Arc::clone(&active.store);
         let id = session.meta.id.clone();
-        let task = cx.background_executor().spawn(async move { store.stat(&id) });
+        let task = cx
+            .background_executor()
+            .spawn(async move { store.stat(&id) });
         let this = cx.entity().downgrade();
         cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result = task.await;
@@ -2269,7 +2352,6 @@ impl GravityNotes {
     }
 }
 
-
 fn toast_card(theme: &Theme, toast: &Toast) -> impl IntoElement {
     div()
         .max_w(px(380.0))
@@ -2464,7 +2546,6 @@ impl GravityNotes {
     }
 }
 
-
 impl GravityNotes {
     /// The source editor's appearance for the open note (mode Source).
     fn source_editor_options(&self) -> Option<SourceEditorOptions> {
@@ -2474,11 +2555,10 @@ impl GravityNotes {
         let (markdown, mut options) = if gn_core::note_text::is_markdown_file(&session.meta.id) {
             (true, SourceEditorOptions::source_markdown(theme::MONO_FONT))
         } else {
-            (false, SourceEditorOptions::plain_text(
-                font.family(),
-                font.size(),
-                font.line_height(),
-            ))
+            (
+                false,
+                SourceEditorOptions::plain_text(font.family(), font.size(), font.line_height()),
+            )
         };
         let _ = markdown;
         options.theme = theme;
@@ -2552,7 +2632,6 @@ impl GravityNotes {
     }
 }
 
-
 impl GravityNotes {
     fn block_editor_options(&self) -> BlockEditorOptions {
         let mut options = BlockEditorOptions::from_theme(&self.theme);
@@ -2606,8 +2685,7 @@ impl GravityNotes {
             self.block_editor_style = Some(style_key);
         } else if let Some(editor) = &self.block_editor {
             let editor = editor.clone();
-            let current_markdown =
-                gn_core::markdown::blocks_to_markdown(editor.read(cx).blocks());
+            let current_markdown = gn_core::markdown::blocks_to_markdown(editor.read(cx).blocks());
             let blocks_changed = gn_core::note_text::strip_trailing_newlines(&current_markdown)
                 != gn_core::note_text::strip_trailing_newlines(&content);
             let _ = editor.update(cx, |editor, cx| {
@@ -2632,7 +2710,10 @@ impl GravityNotes {
 
     /// The workspace data the block editor needs (attachments store, note list for wiki links, and
     /// the one host callback that follows a `[[link]]`).
-    fn block_editor_host(&self, cx: &mut Context<Self>) -> crate::ui::block_editor::BlockEditorHost {
+    fn block_editor_host(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> crate::ui::block_editor::BlockEditorHost {
         use crate::ui::block_editor::BlockEditorHost;
         let open_app = cx.entity().downgrade();
         BlockEditorHost {
@@ -2675,9 +2756,8 @@ impl GravityNotes {
             return;
         }
         let leaf = gn_core::note_text::basename(&reference);
-        let title = gn_core::note_text::sanitize_title(&gn_core::note_text::title_from_file_name(
-            leaf,
-        ));
+        let title =
+            gn_core::note_text::sanitize_title(&gn_core::note_text::title_from_file_name(leaf));
         let parent = if let Some(root_path) = reference.strip_prefix('/') {
             gn_core::note_text::sanitize_dir(gn_core::note_text::dirname(root_path))
         } else {
@@ -2693,20 +2773,21 @@ impl GravityNotes {
                 &gn_core::types::NoteCreateOptions::default(),
             )
         });
-        cx.spawn(async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(meta) => {
-                    this.load_snapshot_with_window(cx);
-                    this.open_note(meta.id, cx);
-                }
-                Err(error) => this.toast(error.to_string(), cx),
-            });
-        })
+        cx.spawn(
+            async move |_weak: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| match result {
+                    Ok(meta) => {
+                        this.load_snapshot_with_window(cx);
+                        this.open_note(meta.id, cx);
+                    }
+                    Err(error) => this.toast(error.to_string(), cx),
+                });
+            },
+        )
         .detach();
     }
 }
-
 
 impl GravityNotes {
     /// Start (or restart) the folder watcher for the active workspace.
@@ -2734,23 +2815,25 @@ impl GravityNotes {
         };
         self.watcher = Some(watcher);
         let this = cx.entity().downgrade();
-        let task = cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| loop {
-            let timer = cx
-                .background_executor()
-                .timer(std::time::Duration::from_millis(220));
-            timer.await;
-            let mut batches: Vec<Vec<String>> = Vec::new();
-            while let Ok(paths) = rx.try_recv() {
-                batches.push(paths);
-            }
-            if batches.is_empty() {
-                continue;
-            }
-            let alive = this.update(cx, |this, cx| {
-                this.on_external_changes(batches, cx);
-            });
-            if alive.is_err() {
-                break;
+        let task = cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            loop {
+                let timer = cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_millis(220));
+                timer.await;
+                let mut batches: Vec<Vec<String>> = Vec::new();
+                while let Ok(paths) = rx.try_recv() {
+                    batches.push(paths);
+                }
+                if batches.is_empty() {
+                    continue;
+                }
+                let alive = this.update(cx, |this, cx| {
+                    this.on_external_changes(batches, cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
             }
         });
         self._watch_task = Some(task);
@@ -2837,7 +2920,6 @@ impl GravityNotes {
         .detach();
     }
 }
-
 
 impl GravityNotes {
     /// Export every note + attachment in the workspace as a `.md` zip (the original's
@@ -2927,7 +3009,6 @@ impl GravityNotes {
     }
 }
 
-
 impl GravityNotes {
     /// Called from the window's close interception: flush pending edits synchronously.
     ///
@@ -2978,7 +3059,6 @@ impl GravityNotes {
     }
 }
 
-
 impl GravityNotes {
     /// Open the given note in a new window (the note row's "Open in New Window").
     pub fn open_note_in_new_window(&mut self, note_id: String, cx: &mut Context<Self>) {
@@ -3015,7 +3095,6 @@ impl GravityNotes {
         );
     }
 }
-
 
 impl GravityNotes {
     fn make_rename_input(theme: &Theme, cx: &mut Context<Self>) -> Entity<TextInput> {
@@ -3221,15 +3300,10 @@ impl GravityNotes {
                 Ok(moved) => {
                     if let Some((old_path, new_path)) = moved {
                         if let Some(active) = this.active.as_mut() {
-                            active.metadata = remap_metadata_prefix(
-                                &active.metadata,
-                                &old_path,
-                                &new_path,
-                            );
+                            active.metadata =
+                                remap_metadata_prefix(&active.metadata, &old_path, &new_path);
                         }
-                        if this.selected_folder.as_deref()
-                            == Some(old_path.as_str())
-                        {
+                        if this.selected_folder.as_deref() == Some(old_path.as_str()) {
                             this.selected_folder = Some(new_path.clone());
                         }
                         let depth = old_path.matches('/').count();
@@ -3262,7 +3336,6 @@ impl GravityNotes {
         .detach();
     }
 }
-
 
 /// Rewrite note ids under a renamed folder (`old/…` → `new/…`) in the metadata sidecar, so pins,
 /// icons, appearances, creation stamps and the open note survive a folder rename.

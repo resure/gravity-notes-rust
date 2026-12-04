@@ -572,7 +572,14 @@ fn rgba_wash(r: u8, g: u8, b: u8, a: f32) -> Hsla {
 }
 
 /// Shadow stacks that can't be built in one expression (CSS's multi-layer values).
-fn shadows_for(mode: ThemeMode) -> (Vec<BoxShadow>, Vec<BoxShadow>, Vec<BoxShadow>, Vec<BoxShadow>) {
+fn shadows_for(
+    mode: ThemeMode,
+) -> (
+    Vec<BoxShadow>,
+    Vec<BoxShadow>,
+    Vec<BoxShadow>,
+    Vec<BoxShadow>,
+) {
     match mode {
         ThemeMode::Light => (
             LightShadows.shadow_1(),
@@ -599,13 +606,7 @@ trait ShadowStack {
     fn shadow_4(&self) -> Vec<BoxShadow>;
 }
 
-fn shadow(
-    color: Hsla,
-    x: f32,
-    y: f32,
-    blur: f32,
-    spread: f32,
-) -> BoxShadow {
+fn shadow(color: Hsla, x: f32, y: f32, blur: f32, spread: f32) -> BoxShadow {
     BoxShadow {
         color,
         offset: point(px(x), px(y)),

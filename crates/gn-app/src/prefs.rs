@@ -324,7 +324,10 @@ pub fn effective_accent(prefs: &AppPrefs, workspace: &WorkspaceUiState) -> Accen
 }
 
 /// Resolve whether text files open as Markdown: workspace override → app setting.
-pub fn effective_text_file_mode(prefs: &AppPrefs, workspace: &WorkspaceUiState) -> TextFileModePref {
+pub fn effective_text_file_mode(
+    prefs: &AppPrefs,
+    workspace: &WorkspaceUiState,
+) -> TextFileModePref {
     match workspace.text_file_mode {
         TextFileModePref::Default => prefs.text_file_mode,
         mode => mode,

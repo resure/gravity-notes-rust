@@ -967,13 +967,7 @@ impl<'a> Preview<'a> {
                     .flex()
                     .flex_col()
                     .child(crate::ui::images::render_image(
-                        self.theme,
-                        store,
-                        &image.src,
-                        &alt,
-                        max_width,
-                        None,
-                        cx,
+                        self.theme, store, &image.src, &alt, max_width, None, cx,
                     ))
                     .into_any_element();
             }
