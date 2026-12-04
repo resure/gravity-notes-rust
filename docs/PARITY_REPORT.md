@@ -77,7 +77,8 @@ case-for-case (395 gn-core tests).
   languages render as plain text.
 - Hover surfaces (image controls, table toolbar, code pill) show/hide instantly rather than with the
   original's 100–120ms opacity transition; gpui has no CSS transitions.
-- The URL `[text](url)` anchor tip and image drag-resize (`=WxH` grip) are not ported yet.
+- The URL `[text](url)` anchor tip, image drag-resize (`=WxH` grip), heading-anchor editor,
+  callout-kind picker and table multi-cell paste are landing in the next editor pass.
 - Wiki-link tip popup (Open / Edit text / Change note / Unlink) and URL-link alias editing are not
   ported; re-point by editing the brackets or through ⌘K. Link style isn't decorated inside table
   cells yet.

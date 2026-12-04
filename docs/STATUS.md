@@ -202,3 +202,22 @@ their first frames — the capture scripts warn about this because captures then
 - `scripts/capture-evidence.sh` regenerates `docs/evidence/`, and the block-editor debug hooks
   (`GN_BLOCK_DEBUG=codetoolbar|langpicker|codecopy|wikitip[:edit|change|broken]|compose|…`) drive
   every hover/popup surface for screenshots.
+
+## Day 3 (continued) — pixel-parity pass
+
+- **Vendored gpui with exact letter-spacing**: `vendor/gpui` carries one addition (TextStyle
+  letter-spacing → CoreText kerning); the whole UI now applies the Sol CSS tracking values
+  (`theme::track(em, size)` tokens). Measured against an SF-corrected web reference: note title
+  -12 device px (CSS predicts -11.88), orb-menu rows within 1 px, settings/list rows -1..-2 px;
+  untracked control surfaces changed by 0 px, exactly as the CSS says.
+- **Full syntax-highlighting language set**: hand-written tokenizer for 36 languages / 110 aliases
+  (every picker grammar + data/config extras), keyword/type tables extracted from the hljs 11.12
+  grammars the original registers; 97.97% char-level parity against real highlight.js on a
+  34-language corpus, colour-for-colour match on the reference captures.
+- **Editor pass 4**: code-block hover pill (language picker with the original's 29-entry list +
+  Copy with feedback), wiki-link tip popup (Open / Change note / Edit text / Unlink + ranked
+  re-point search) and the atomic-chip click semantics.
+- **macOS menu bar**: real App/Edit/View/Window/Help menus (Undo/Redo/Cut/Copy/Paste/Select All
+  routed to the focused editor, panel/preview/full-screen, window commands).
+- **No focus stealing**: debug builds default to background launch (accessory activation policy in
+  the vendored gpui); `GN_FOCUS=1` forces foreground, capture scripts set `GN_NO_FOCUS=1`.
