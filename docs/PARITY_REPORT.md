@@ -40,8 +40,8 @@ case-for-case (395 gn-core tests).
 | Backlinks drawer at the pane foot | yes | yes | `ui::panels` (folder-grouped; shown even at 0) |
 | Optional editor toolbar | yes | yes | marks, undo/redo, block-type picker and ⌘K links run real editor commands; the style/colour dropdowns still point at the gutter menu |
 | Note icons (experimental) + emoji | yes | yes | tile/emoji/glyph in list + title |
-| Keyboard shortcuts (47-row table) | yes | partial | table ported; keymap covers app-level actions; dialog/list navigation refined next |
-| Narrow (≤700px) single-pane push layout, mobile top bar with Back, folder drawer | yes | yes (swipe-back gesture not ported) | `MobilePane` + narrow branches; rail drawer over the list with scrim; ⋯ opens the note actions in the editor pane; verified at 560×700 |
+| Keyboard shortcuts (47-row table) | yes | yes | table ported; app-level chords bound, list/search scoped, ⌘' opens the transient list peek, F2 renames in place |
+| Narrow (≤700px) single-pane push layout, mobile top bar with Back, folder drawer | yes | yes | `MobilePane` + narrow branches; rail drawer over the list with scrim; ⋯ opens the note actions in the editor pane; verified at 560×700. The original's swipe-back listens to TouchEvents, which don't exist on macOS desktop — the Back button and Escape cover the same flow |
 | Multiple windows (per-note "Open in New Window", workspace windows) | yes | yes (note-row menu + workspace windows; cascade placement) | verified: second window opens the requested note in its own view |
 
 ## Content: block editor / source / preview
@@ -81,9 +81,12 @@ case-for-case (395 gn-core tests).
 - Tables: single-line cell editing (no multi-cell selection/paste, no column resize).
 - Block editor IME: Latin/Cyrillic input works; CJK composition cannot start yet (documented in the
   block-editor module: switch typing to the insertText path once every global chord is scoped).
-- Mobile: narrow single-pane layout works, but the rail drawer and swipe-back gesture are not ported.
-- macOS menu bar is minimal (About placeholder, Quit, Window minimise/close); the original's default
-  Tauri menus (Edit/View/Window) are not reproduced.
+- Mobile: narrow single-pane layout, mobile top bar and the rail drawer work; the swipe-back gesture is a
+  TouchEvent handler in the original and has no desktop equivalent.
+- macOS menu bar now mirrors the app's needs (About, Settings, Services, Quit; Edit with
+  undo/redo/cut/copy/paste/select-all routed to the focused editor; View panel/preview/full-screen;
+  Window minimise/zoom/close). The first menu's title is the executable name (`gravity-notes`)
+  because the binary is not a bundled .app.
 
 ## Evidence
 

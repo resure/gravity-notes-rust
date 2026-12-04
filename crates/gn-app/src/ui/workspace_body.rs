@@ -95,7 +95,7 @@ pub fn render(
         body = body.child(sidebar);
     }
 
-    body.child(
+    body = body.child(
         div()
             .flex_1()
             .min_w_0()
@@ -106,5 +106,30 @@ pub fn render(
             .bg(theme.bg_paper)
             .font_family(tokens::UI_FONT)
             .child(editor_pane::render(state, cx)),
-    )
+    );
+
+    // `⌘’` peek: with the panel collapsed the list slides over the editor and a second press or
+    // Escape dismisses it (the original's transient overlay).
+    if state.peeking_sidebar && state.sidebar_collapsed {
+        let peek_width = state.sidebar_width.min(viewport_width * 0.8);
+        let scrim = div()
+            .id("peek-scrim")
+            .absolute()
+            .inset_0()
+            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.24))
+            .on_click(cx.listener(|this, _, _window, cx| {
+                this.peeking_sidebar = false;
+                cx.notify();
+            }));
+        let list = div()
+            .id("peek-list")
+            .absolute()
+            .top_0()
+            .left_0()
+            .h_full()
+            .w(gpui::px(peek_width))
+            .child(note_list::render(state, peek_width, cx));
+        body = body.child(scrim).child(list);
+    }
+    body
 }

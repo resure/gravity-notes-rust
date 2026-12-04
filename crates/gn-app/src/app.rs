@@ -238,6 +238,9 @@ pub struct GravityNotes {
     pub mobile_pane: MobilePane,
     /// The narrow layout's folder drawer (the rail is an overlay there, like the original's phone UI).
     pub mobile_rail_open: bool,
+    /// `⌘’` peek: with the left panel collapsed, the list opens as a transient overlay; a second
+    /// press (or Escape) dismisses it. Matches the original's `peekSidebar` action.
+    pub peeking_sidebar: bool,
     /// True when this window was opened for one note ("Open in New Window"): its native title
     /// tracks the note, while workspace windows show "<workspace> — Gravity Notes".
     note_window: bool,
@@ -348,6 +351,7 @@ impl GravityNotes {
             _watch_task: None,
             mobile_pane: MobilePane::List,
             mobile_rail_open: false,
+            peeking_sidebar: false,
             note_window: launch.note.is_some(),
             window_title: "Gravity Notes".to_string(),
             pending_open_note: launch.note.clone(),
@@ -2080,14 +2084,13 @@ impl GravityNotes {
         self.toggle_rail(cx);
     }
 
-    pub fn on_peek_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar_collapsed {
-            self.sidebar_collapsed = false;
-            self.persist_ui();
-            cx.notify();
-        } else {
-            self.on_focus_search(window, cx);
+    pub fn on_peek_sidebar(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // Docked panel: nothing to peek at (the original no-ops too).
+        if !self.sidebar_collapsed {
+            return;
         }
+        self.peeking_sidebar = !self.peeking_sidebar;
+        cx.notify();
     }
 
     pub fn on_open_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2138,6 +2141,11 @@ impl GravityNotes {
 
     /// The Esc ladder: close overlays → clear search → step back to the list → nothing.
     pub fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.peeking_sidebar {
+            self.peeking_sidebar = false;
+            cx.notify();
+            return;
+        }
         if self.mobile_rail_open {
             self.mobile_rail_open = false;
             cx.notify();
@@ -2502,6 +2510,10 @@ impl GravityNotes {
             }
             "sidebar" => self.toggle_sidebar(cx),
             "rail" => self.toggle_rail(cx),
+            "peek" => {
+                self.peeking_sidebar = !self.peeking_sidebar;
+                cx.notify();
+            }
             "drawer" => {
                 self.mobile_rail_open = !self.mobile_rail_open;
                 cx.notify();
