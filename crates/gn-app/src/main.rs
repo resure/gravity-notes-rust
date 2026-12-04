@@ -26,6 +26,16 @@ use crate::widgets::text_input;
 use crate::app::GravityNotes;
 use crate::assets::Assets;
 
+/// Whether this launch should stay out of the user's way: windows open without taking focus and
+/// the app never activates itself. `GN_NO_FOCUS=1` (used by every capture/dev script) makes the
+/// app render and remain scriptable while you keep working in another app.
+fn launches_in_background() -> bool {
+    std::env::var("GN_NO_FOCUS")
+        .map(|value| value != "0")
+        .unwrap_or(false)
+        || std::env::var_os("GN_BACKGROUND").is_some()
+}
+
 fn main() {
     let application = Application::new().with_assets(Assets);
     application.run(|cx: &mut App| {
@@ -181,7 +191,9 @@ pub fn open_app_window(
     let mut bounds = Bounds::centered(None, size(px(window_width), px(window_height)), cx);
     bounds.origin.x += px(cascade);
     bounds.origin.y += px(cascade);
+    let background = launches_in_background();
     let options = WindowOptions {
+        focus: !background,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(300.0), px(380.0))),
         titlebar: Some(gpui::TitlebarOptions {
@@ -196,7 +208,9 @@ pub fn open_app_window(
         .open_window(options, move |window, cx| {
             window.set_window_title("Gravity Notes");
             window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-            window.activate_window();
+            if !background {
+                window.activate_window();
+            }
             let view = cx.new(|cx| GravityNotes::new_with(window, cx, launch));
             {
                 let view = view.downgrade();

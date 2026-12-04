@@ -191,3 +191,12 @@ Verification notes: `scripts/capture-evidence.sh` regenerates `docs/evidence/*.j
 `GN_DEBUG`, `GN_BLOCK_DEBUG`, `GN_INLINE_EDIT`, `GN_WINDOW_SIZE`, `GN_DEBUG_DELAY_MS` drive any UI
 state for screenshots without synthetic input. When the macOS session is locked, apps only draw
 their first frames — the capture scripts warn about this because captures then look stale.
+
+## Dev ergonomics
+
+- `GN_NO_FOCUS=1` launches the app in background mode: the window opens unfocused and the app never
+  activates itself, so scripted runs and capture suites no longer steal focus. Every capture script
+  sets it automatically; plain `cargo run` keeps the normal foreground launch.
+- `scripts/capture-evidence.sh` regenerates `docs/evidence/`, and the block-editor debug hooks
+  (`GN_BLOCK_DEBUG=codetoolbar|langpicker|codecopy|wikitip[:edit|change|broken]|compose|…`) drive
+  every hover/popup surface for screenshots.

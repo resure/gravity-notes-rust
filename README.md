@@ -53,6 +53,8 @@ cargo test                 # 395 core + ~300 app tests
 cargo check
 ```
 
+Every capture script sets `GN_NO_FOCUS=1`, so automated runs open their window **without taking
+focus** from whatever you're doing (set `GN_NO_FOCUS=0` to get the normal foreground behaviour).
 Screenshot/behaviour verification without synthetic input events (macOS blocks them in unattended
 sessions):
 

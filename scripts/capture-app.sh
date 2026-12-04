@@ -4,6 +4,8 @@
 set -euo pipefail
 OUT="${1:-/tmp/gn-window.png}"
 cd "$(dirname "$0")/.."
+# Never steal focus from whatever the developer is doing.
+export GN_NO_FOCUS=1
 cargo build -q 2>/dev/null
 pkill -x gravity-notes 2>/dev/null || true
 sleep 0.5

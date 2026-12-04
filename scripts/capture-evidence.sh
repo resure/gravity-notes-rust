@@ -6,6 +6,8 @@
 # locked because apps then draw only their first frames.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Capture runs never take focus (GN_NO_FOCUS makes windows open unfocused).
+export GN_NO_FOCUS=1
 ROOT="$PWD"
 OUT="$ROOT/docs/evidence"
 mkdir -p "$OUT"
