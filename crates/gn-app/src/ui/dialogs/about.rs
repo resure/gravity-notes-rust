@@ -55,6 +55,8 @@ fn card_content(theme: &Theme) -> impl IntoElement {
                 .text_size(px(17.0))
                 .line_height(px(22.0))
                 .font_weight(FontWeight::SEMIBOLD)
+                // `.about__name { letter-spacing: -0.008em }` at 17px (-0.136px).
+                .letter_spacing(tokens::track(tokens::TRACK_HEADING, 17.0))
                 .text_color(theme.text_1)
                 .child("Gravity Notes"),
         )

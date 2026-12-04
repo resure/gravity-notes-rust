@@ -222,6 +222,8 @@ fn entry_row(
         .text_size(px(tokens::FS_UI))
         .line_height(px(tokens::LH_UI))
         .font_weight(gpui::FontWeight(500.0))
+        // `.move-to__row { letter-spacing: -0.003em }` at 13.5px.
+        .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI))
         .text_color(if entry.disabled {
             theme.text_4
         } else {

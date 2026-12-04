@@ -198,6 +198,9 @@ pub fn button(
         .rounded(px(size.radius()))
         .text_size(px(size.font_size()))
         .line_height(px(size.line_height()))
+        // `.g-root .g-button { letter-spacing: -0.003em }` — the em resolves at the size's own
+        // font size, so each button size gets its own pixel value (12px → -0.036, 13px → -0.039).
+        .letter_spacing(tokens::track(tokens::TRACK_CHROME, size.font_size()))
         .font_weight(p.weight)
         .bg(p.bg)
         .text_color(p.text)
@@ -226,6 +229,8 @@ pub fn button_label(label: impl Into<gpui::SharedString>, size: ButtonSize) -> D
     div()
         .text_size(px(size.font_size()))
         .line_height(px(size.line_height()))
+        // Stated here too so a label placed outside the shell still carries Sol's tracking.
+        .letter_spacing(tokens::track(tokens::TRACK_CHROME, size.font_size()))
         .child(label.into())
 }
 
@@ -242,4 +247,49 @@ pub fn icon_button(
         .h(px(target))
         .px(px(0.0))
         .justify_center()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_button_size_carries_sol_tracking() {
+        // gravity.css `.g-root .g-button { letter-spacing: -0.003em }`, resolved at each size's
+        // own font size (12px for xs–m, 13px for l/xl).
+        let theme = Theme::default();
+        for size in [
+            ButtonSize::Xs,
+            ButtonSize::S,
+            ButtonSize::M,
+            ButtonSize::L,
+            ButtonSize::Xl,
+        ] {
+            let mut el = button(&theme, "t", ButtonVariant::Flat, size, false);
+            let spacing = gpui::Styled::text_style(&mut el)
+                .as_ref()
+                .and_then(|text| text.letter_spacing);
+            assert_eq!(
+                spacing,
+                Some(tokens::track(tokens::TRACK_CHROME, size.font_size())),
+                "button size {size:?} lost its tracking"
+            );
+        }
+    }
+
+    #[test]
+    fn button_labels_carry_the_same_tracking() {
+        let label = button_label("Reload", ButtonSize::M);
+        let mut label = label;
+        let spacing = gpui::Styled::text_style(&mut label)
+            .as_ref()
+            .and_then(|text| text.letter_spacing);
+        assert_eq!(
+            spacing,
+            Some(tokens::track(
+                tokens::TRACK_CHROME,
+                ButtonSize::M.font_size()
+            ))
+        );
+    }
 }

@@ -248,6 +248,12 @@ impl BlockEditor {
             .flex_none()
             .px(px(10.0))
             .rounded(px(6.0))
+            // `.gn-block-editor .menu-item { letter-spacing: -0.003em }` — rows are 13px, and the
+            // hint/description children inherit it exactly like the CSS.
+            .letter_spacing(crate::theme::track(
+                crate::theme::TRACK_CHROME,
+                crate::theme::FS_MENU,
+            ))
             .cursor_pointer()
             .hover(move |this| this.bg(hover_bg));
         if active {
@@ -311,6 +317,11 @@ impl BlockEditor {
             .text_size(px(11.0))
             .line_height(px(14.0))
             .font_weight(gpui::FontWeight::SEMIBOLD)
+            // `.gn-block-editor .menu-section { letter-spacing: 0.005em }` at 11px.
+            .letter_spacing(crate::theme::track(
+                crate::theme::TRACK_LABEL,
+                crate::theme::FS_LABEL,
+            ))
             .text_color(self.options.text_3)
             .child(text)
     }
@@ -737,6 +748,12 @@ impl BlockEditor {
                 .gap(px(1.0))
                 .px(px(10.0))
                 .rounded(px(6.0))
+                // `.wiki-suggest-menu .menu-item` is a menu item: -0.003em, inherited by the
+                // description line below it.
+                .letter_spacing(crate::theme::track(
+                    crate::theme::TRACK_CHROME,
+                    crate::theme::FS_MENU,
+                ))
                 .cursor_pointer()
                 .hover(move |this| this.bg(bg_hover));
             if active {
@@ -1741,6 +1758,7 @@ fn ui_text_width(window: &mut Window, text: &str, font_size: f32, family: &Share
         background_color: None,
         underline: None,
         strikethrough: None,
+        letter_spacing: None,
     };
     f32::from(
         window
@@ -1800,6 +1818,11 @@ fn language_row(
         .items_center()
         .gap(px(11.0))
         .rounded(px(7.0))
+        // `.gn-block-editor .menu-item` — the language picker's rows are menu items too.
+        .letter_spacing(crate::theme::track(
+            crate::theme::TRACK_CHROME,
+            crate::theme::FS_MENU,
+        ))
         .cursor_pointer()
         .text_color(text_1)
         .hover(move |this| this.bg(hover_bg));

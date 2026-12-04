@@ -166,6 +166,8 @@ pub fn render(
                     .text_ellipsis()
                     .text_size(px(tokens::FS_UI))
                     .line_height(px(tokens::LH_UI))
+                    // `.folder-rail__name { letter-spacing: -0.003em }` at 13.5px.
+                    .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI))
                     .text_color(if selected_here {
                         row_theme.text_1
                     } else {
@@ -271,6 +273,8 @@ fn group_label(theme: &Theme, text: &'static str, spaced: bool) -> impl IntoElem
         .text_size(px(tokens::FS_LABEL))
         .line_height(px(tokens::LH_LABEL))
         .font_weight(gpui::FontWeight::SEMIBOLD)
+        // `.folder-rail__group-label { letter-spacing: 0.005em }` — the one positive label token.
+        .letter_spacing(tokens::track(tokens::TRACK_LABEL, tokens::FS_LABEL))
         .text_color(theme.text_3)
         .child(text)
 }
@@ -312,6 +316,8 @@ fn all_notes_row(
                 .text_ellipsis()
                 .text_size(px(tokens::FS_UI))
                 .line_height(px(tokens::LH_UI))
+                // "All Notes" uses `.folder-rail__name` in FolderRail.tsx, tracking included.
+                .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI))
                 .text_color(if selected { t.text_1 } else { t.text_2 })
                 .child("All Notes"),
         )
@@ -349,6 +355,8 @@ fn trash_row(theme: &Theme, width: f32) -> impl IntoElement {
                     .flex_1()
                     .text_size(px(tokens::FS_UI))
                     .line_height(px(tokens::LH_UI))
+                    // `.folder-rail__footer` / `.folder-rail__name` — -0.003em at 13.5px.
+                    .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI))
                     .text_color(t.text_2)
                     .child("Trash"),
             ),

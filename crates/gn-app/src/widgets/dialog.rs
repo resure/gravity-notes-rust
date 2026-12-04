@@ -62,6 +62,8 @@ pub fn header(title: impl Into<gpui::SharedString>) -> Div {
         .text_size(px(17.0))
         .line_height(px(22.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
+        // `.g-root .g-dialog-header { font-size: 17px; letter-spacing: -0.008em }` (-0.136px).
+        .letter_spacing(tokens::track(tokens::TRACK_HEADING, 17.0))
         .child(title.into())
 }
 

@@ -144,6 +144,8 @@ pub fn row(theme: &Theme, id: impl Into<ElementId>, data: &MenuItemData) -> Stat
         .rounded(px(tokens::R_SM))
         .text_size(px(tokens::FS_MENU))
         .line_height(px(28.0))
+        // `.g-root .g-menu__item { letter-spacing: -0.003em }`; rows are 13px so -0.039px.
+        .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_MENU))
         .text_color(text_color);
     if disabled {
         row = row.opacity(0.5);
@@ -185,6 +187,9 @@ pub fn row(theme: &Theme, id: impl Into<ElementId>, data: &MenuItemData) -> Stat
             div()
                 .flex_none()
                 .text_size(px(12.0))
+                // `.g-root .gn-menu-hint { font-size: 12px; letter-spacing: 0.02em }` — the hint
+                // overrides the row's negative tracking.
+                .letter_spacing(tokens::track(tokens::TRACK_HINT, 12.0))
                 .text_color(hint_color)
                 .child(hint.clone()),
         );
@@ -232,4 +237,39 @@ pub fn list(
         }
     }
     container
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_rows_and_hints_carry_their_own_tracking() {
+        let theme = Theme::default();
+        let data = MenuItemData::new("Settings…").hint("⌘,");
+        let mut row = row(&theme, "menu-row", &data);
+        let row_spacing = gpui::Styled::text_style(&mut row)
+            .as_ref()
+            .and_then(|text| text.letter_spacing);
+        assert_eq!(
+            row_spacing,
+            Some(tokens::track(tokens::TRACK_CHROME, tokens::FS_MENU)),
+            "`.g-menu__item` must carry -0.003em at 13px"
+        );
+        // The hint is its own div, so it must state the overriding +0.02em itself.
+        assert_eq!(tokens::track(tokens::TRACK_HINT, 12.0), gpui::px(0.24));
+    }
+
+    #[test]
+    fn group_labels_keep_the_stylesheets_untracked_spelling() {
+        // `.g-menu__group-label` declares no letter-spacing, so the port must not add one.
+        let theme = Theme::default();
+        let mut label = group_label(&theme, "Workspaces");
+        assert!(
+            gpui::Styled::text_style(&mut label)
+                .as_ref()
+                .and_then(|text| text.letter_spacing)
+                .is_none()
+        );
+    }
 }

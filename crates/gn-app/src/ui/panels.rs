@@ -455,6 +455,8 @@ fn source_row(
                 .truncate()
                 .text_size(px(tokens::FS_MENU))
                 .line_height(px(18.0))
+                // `.backlinks__source { letter-spacing: -0.003em }` at 13px.
+                .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_MENU))
                 .text_color(t.accent)
                 .child(title),
         )
@@ -511,6 +513,7 @@ fn context_line(theme: &Theme, id: ElementId, context: &str, highlight: &str) ->
             background_color: span.matched.then_some(theme.accent_selection),
             underline: None,
             strikethrough: None,
+            letter_spacing: None,
         })
         .collect();
 

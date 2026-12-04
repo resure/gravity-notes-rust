@@ -84,6 +84,8 @@ fn title(text: impl Into<SharedString>) -> impl IntoElement {
         .line_height(px(tokens::LH_H2))
         .font_family(tokens::SERIF_FONT)
         .font_weight(gpui::FontWeight::NORMAL)
+        // `.folder-gate__title { font-size: var(--fs-h2); letter-spacing: -0.005em }` (-0.1px).
+        .letter_spacing(tokens::track(tokens::TRACK_H1, tokens::FS_H2))
         .child(text.into())
 }
 
@@ -128,6 +130,8 @@ fn flat_action(label: &'static str) -> impl IntoElement {
         .flex()
         .items_center()
         .text_size(px(tokens::FS_MENU))
+        // A flat `.g-button` in the original: -0.003em at 13px.
+        .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_MENU))
         .text_color(Hsla {
             a: 0.0,
             ..gpui::black()
@@ -153,6 +157,8 @@ fn recents(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl IntoEle
                 .text_size(px(tokens::FS_LABEL))
                 .line_height(px(tokens::LH_LABEL))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                // `.folder-gate__recents-label { letter-spacing: 0.005em }` at 11px.
+                .letter_spacing(tokens::track(tokens::TRACK_LABEL, tokens::FS_LABEL))
                 .text_color(theme.text_3)
                 .child("Recent"),
         );
@@ -173,6 +179,8 @@ fn recents(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> impl IntoEle
                 .text_size(px(tokens::FS_UI))
                 .line_height(px(tokens::LH_UI))
                 .font_weight(gpui::FontWeight(500.0))
+                // `.folder-gate__recent { letter-spacing: -0.003em }` at 13.5px.
+                .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI))
                 .text_color(theme.text_1)
                 .hover(move |this| this.bg(row_theme.bg_hover))
                 .on_click(cx.listener(move |this, _, _window, cx| {

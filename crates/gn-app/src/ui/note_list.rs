@@ -4,7 +4,7 @@
 //! Ported from `NoteList.css` / `NoteList.tsx`.
 
 use gpui::{
-    Context, IntoElement, SharedString, TextRun, Window, div, prelude::*, px, uniform_list,
+    Context, IntoElement, Pixels, SharedString, TextRun, Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::app::{GravityNotes, format};
@@ -213,6 +213,8 @@ fn sort_button(
                 .text_size(px(tokens::FS_UI_SM))
                 .line_height(px(tokens::LH_UI_SM))
                 .font_weight(gpui::FontWeight(510.0))
+                // `.note-list__sort .g-select-control__button { letter-spacing: -0.003em }` (12px).
+                .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI_SM))
                 .text_color(t.text_2)
                 .child(label),
         )
@@ -246,6 +248,8 @@ fn new_button(theme: &Theme, cx: &mut Context<GravityNotes>) -> impl IntoElement
                 .text_size(px(tokens::FS_UI_SM))
                 .line_height(px(tokens::LH_UI_SM))
                 .font_weight(gpui::FontWeight(510.0))
+                // The toolbar's "New" is a `.g-button` in the original: -0.003em at 12px.
+                .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI_SM))
                 .child("New"),
         )
 }
@@ -281,6 +285,7 @@ fn row(
         tokens::UI_FONT,
         tokens::FS_TIME,
         gpui::FontWeight::NORMAL,
+        None,
     );
     let preview_max = (inner - date_width - 8.0).max(12.0);
     let preview = fit_text(
@@ -289,6 +294,7 @@ fn row(
         tokens::UI_FONT,
         tokens::FS_PREVIEW,
         gpui::FontWeight::NORMAL,
+        None,
         preview_max,
     );
     let pin_slot = if pinned { 12.0 + 6.0 } else { 0.0 };
@@ -300,6 +306,9 @@ fn row(
         tokens::UI_FONT,
         tokens::FS_UI,
         gpui::FontWeight(560.0),
+        // Fitting must measure with the same tracking the row paints (`.note-list__title`,
+        // -0.003em at 13.5px); otherwise the ellipsis lands a fraction of a pixel early.
+        Some(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI)),
         title_max,
     );
     let folder_text = fit_text(
@@ -308,6 +317,7 @@ fn row(
         tokens::UI_FONT,
         tokens::FS_UI_SM,
         gpui::FontWeight::NORMAL,
+        None,
         (inner - 12.0 - 4.0).max(12.0),
     );
 
@@ -341,6 +351,8 @@ fn row(
                         .text_size(px(tokens::FS_UI))
                         .line_height(px(17.0))
                         .font_weight(gpui::FontWeight(560.0))
+                        // `.note-list__title { letter-spacing: -0.003em }` at 13.5px.
+                        .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI))
                         .text_color(t.text_1)
                         .child(title.clone())
                         .into_any_element()
@@ -485,6 +497,7 @@ fn measure_text(
     family: &'static str,
     size: f32,
     weight: gpui::FontWeight,
+    letter_spacing: Option<Pixels>,
 ) -> f32 {
     if text.is_empty() {
         return 0.0;
@@ -498,7 +511,7 @@ fn measure_text(
         background_color: None,
         underline: None,
         strikethrough: None,
-        letter_spacing: None,
+        letter_spacing,
     };
     let line = window.text_system().shape_line(
         SharedString::from(text.to_string()),
@@ -517,13 +530,16 @@ fn fit_text(
     family: &'static str,
     size: f32,
     weight: gpui::FontWeight,
+    letter_spacing: Option<Pixels>,
     max_width: f32,
 ) -> String {
-    if text.is_empty() || measure_text(window, text, family, size, weight) <= max_width {
+    if text.is_empty()
+        || measure_text(window, text, family, size, weight, letter_spacing) <= max_width
+    {
         return text.to_string();
     }
     let ellipsis = "\u{2026}";
-    let ellipsis_width = measure_text(window, ellipsis, family, size, weight);
+    let ellipsis_width = measure_text(window, ellipsis, family, size, weight, letter_spacing);
     let budget = (max_width - ellipsis_width).max(0.0);
     let chars: Vec<char> = text.chars().collect();
     let mut low = 0usize;
@@ -531,7 +547,7 @@ fn fit_text(
     while low < high {
         let mid = (low + high).div_ceil(2);
         let candidate: String = chars[..mid].iter().collect();
-        if measure_text(window, &candidate, family, size, weight) <= budget {
+        if measure_text(window, &candidate, family, size, weight, letter_spacing) <= budget {
             low = mid;
         } else {
             high = mid - 1;

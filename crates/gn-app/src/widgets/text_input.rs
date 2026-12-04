@@ -51,6 +51,57 @@ pub struct InputStyle {
     pub placeholder_color: Hsla,
     pub selection_color: Hsla,
     pub caret_color: Hsla,
+    /// CSS `letter-spacing`, in pixels at `font_size` (see [`crate::theme::track`]). `None` keeps the
+    /// face's own default tracking, exactly like an element that declares none.
+    pub letter_spacing: Option<Pixels>,
+}
+
+/// The shaped runs for `display_text`: the whole line, split into plain/marked/plain at the IME
+/// composition range. Pure so the typography it carries (family, weight, tracking) is testable
+/// without a window.
+pub(crate) fn build_runs(
+    style: &InputStyle,
+    display_len: usize,
+    text_color: Hsla,
+    marked_range: Option<&Range<usize>>,
+) -> Vec<TextRun> {
+    let mut font = gpui::font(style.font_family.clone());
+    font.weight = style.font_weight;
+    let run = TextRun {
+        len: display_len,
+        font,
+        color: text_color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+        letter_spacing: style.letter_spacing,
+    };
+    if let Some(marked_range) = marked_range {
+        vec![
+            TextRun {
+                len: marked_range.start,
+                ..run.clone()
+            },
+            TextRun {
+                len: marked_range.end - marked_range.start,
+                underline: Some(UnderlineStyle {
+                    color: Some(run.color),
+                    thickness: px(1.0),
+                    wavy: false,
+                }),
+                ..run.clone()
+            },
+            TextRun {
+                len: display_len - marked_range.end,
+                ..run
+            },
+        ]
+        .into_iter()
+        .filter(|run| run.len > 0)
+        .collect()
+    } else {
+        vec![run]
+    }
 }
 
 pub struct TextInput {
@@ -576,42 +627,12 @@ impl Element for TextElement {
             (SharedString::from(content.clone()), style.text_color)
         };
 
-        let mut font = gpui::font(style.font_family.clone());
-        font.weight = style.font_weight;
-        let run = TextRun {
-            len: display_text.len(),
-            font,
-            color: text_color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
-            vec![
-                TextRun {
-                    len: marked_range.start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: marked_range.end - marked_range.start,
-                    underline: Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.0),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: display_text.len() - marked_range.end,
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect()
-        } else {
-            vec![run]
-        };
+        let runs = build_runs(
+            style,
+            display_text.len(),
+            text_color,
+            input.marked_range.as_ref(),
+        );
 
         let font_size = px(style.font_size);
         let line = window
@@ -722,6 +743,9 @@ impl Render for TextInput {
             .line_height(px(self.style.line_height))
             .text_size(px(self.style.font_size))
             .text_color(self.style.text_color)
+            .when_some(self.style.letter_spacing, |this, spacing| {
+                this.letter_spacing(spacing)
+            })
             .child(TextElement {
                 input: cx.entity(),
                 style: self.style.clone(),
@@ -753,5 +777,6 @@ pub fn _default_style() -> InputStyle {
         placeholder_color: Hsla::default(),
         selection_color: Hsla::default(),
         caret_color: Hsla::default(),
+        letter_spacing: Some(crate::theme::track(crate::theme::TRACK_CHROME, 12.5)),
     }
 }

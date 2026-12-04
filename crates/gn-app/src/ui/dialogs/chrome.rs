@@ -98,6 +98,8 @@ pub fn section_header(theme: &Theme, title: impl Into<SharedString>) -> Div {
         .text_size(px(tokens::FS_BODY))
         .line_height(px(tokens::LH_BODY))
         .font_weight(FontWeight::SEMIBOLD)
+        // `.settings__section-label { letter-spacing: -0.003em }` at 15px → -0.045px.
+        .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_BODY))
         .text_color(theme.text_1)
         .child(title.into())
 }
@@ -141,6 +143,9 @@ pub fn label(theme: &Theme, text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(tokens::FS_UI))
         .line_height(px(tokens::LH_UI))
+        // `.settings__label` (and `appearance-choice__label` in its row layout):
+        // `letter-spacing: -0.003em` at 13.5px.
+        .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI))
         .text_color(theme.text_1)
         .child(text.into())
 }
@@ -385,6 +390,8 @@ pub fn filter_style(theme: &Theme) -> InputStyle {
         placeholder_color: theme.text_3,
         selection_color: theme.text_selection(),
         caret_color: theme.text_1,
+        // `.g-text-input__control { letter-spacing: -0.003em }` at 12.5px → -0.0375px.
+        letter_spacing: Some(tokens::track(tokens::TRACK_CHROME, 12.5)),
     }
 }
 
@@ -585,6 +592,9 @@ pub fn row_title(theme: &Theme, text: impl Into<SharedString>) -> Div {
         .text_size(px(tokens::FS_UI))
         .line_height(px(tokens::LH_UI))
         .font_weight(FontWeight(500.0))
+        // The sheet row titles (`trash__name`, `attachments__name`, `ws-switch__name`) all declare
+        // `letter-spacing: -0.003em` at 13.5px.
+        .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI))
         .text_color(theme.text_1)
         .whitespace_nowrap()
         .overflow_hidden()
@@ -650,3 +660,62 @@ pub fn kbd_cap(theme: &Theme, keys: &[String]) -> Div {
 
 // Re-export the dialog primitives the sheets use, so each file needs one import.
 pub use crate::widgets::dialog::{body, footer, header};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_recipes_carry_the_css_tracking() {
+        let theme = Theme::default();
+        // `.settings__section-label` 15px -0.003em.
+        let mut section = section_header(&theme, "Editor");
+        assert_eq!(
+            gpui::Styled::text_style(&mut section)
+                .as_ref()
+                .and_then(|text| text.letter_spacing),
+            Some(tokens::track(tokens::TRACK_CHROME, tokens::FS_BODY))
+        );
+        // `.settings__label` 13.5px -0.003em.
+        let mut label = label(&theme, "Editor font");
+        assert_eq!(
+            gpui::Styled::text_style(&mut label)
+                .as_ref()
+                .and_then(|text| text.letter_spacing),
+            Some(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI))
+        );
+        // `.trash__name` / `.attachments__name` / `.ws-switch__name` 13.5px -0.003em.
+        let mut title = row_title(&theme, "A note");
+        assert_eq!(
+            gpui::Styled::text_style(&mut title)
+                .as_ref()
+                .and_then(|text| text.letter_spacing),
+            Some(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI))
+        );
+        // `.g-text-input__control` 12.5px -0.003em on the picker filters.
+        assert_eq!(
+            filter_style(&theme).letter_spacing,
+            Some(tokens::track(tokens::TRACK_CHROME, 12.5))
+        );
+    }
+
+    #[test]
+    fn untracked_recipes_stay_untracked() {
+        // `.kbd` / `.appearance-choice__tag` / sheet body copy declare no letter-spacing.
+        let theme = Theme::default();
+        let mut cap = kbd_cap(&theme, &["⌘".to_string(), "S".to_string()]);
+        assert!(
+            gpui::Styled::text_style(&mut cap)
+                .as_ref()
+                .and_then(|text| text.letter_spacing)
+                .is_none()
+        );
+        let mut tag = tag(&theme, "Experimental");
+        assert!(
+            gpui::Styled::text_style(&mut tag)
+                .as_ref()
+                .and_then(|text| text.letter_spacing)
+                .is_none()
+        );
+    }
+}

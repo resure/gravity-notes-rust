@@ -284,6 +284,8 @@ pub fn row(
         .rounded(px(tokens::R_SM))
         .text_size(px(tokens::FS_MENU))
         .line_height(px(28.0))
+        // `.g-root .g-menu__item { letter-spacing: -0.003em }`; rows are 13px so -0.039px.
+        .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_MENU))
         .text_color(text_color);
     if disabled {
         row = row.opacity(0.5);
@@ -314,6 +316,8 @@ pub fn row(
             div()
                 .flex_none()
                 .text_size(px(12.0))
+                // `.gn-menu-hint { font-size: 12px; letter-spacing: 0.02em }` — overrides the row.
+                .letter_spacing(tokens::track(tokens::TRACK_HINT, 12.0))
                 .text_color(hint_color)
                 .child(hint),
         );
@@ -754,5 +758,31 @@ impl GravityNotes {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_menu_rows_carry_the_item_tracking() {
+        let theme = Theme::default();
+        let mut row = row(
+            &theme,
+            "custom-row",
+            div().into_any_element(),
+            "Settings…",
+            Some("⌘,".into()),
+            false,
+            false,
+        );
+        let spacing = gpui::Styled::text_style(&mut row)
+            .as_ref()
+            .and_then(|text| text.letter_spacing);
+        assert_eq!(
+            spacing,
+            Some(tokens::track(tokens::TRACK_CHROME, tokens::FS_MENU))
+        );
     }
 }

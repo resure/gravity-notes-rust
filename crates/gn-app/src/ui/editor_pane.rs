@@ -323,6 +323,8 @@ fn conflict_banner(
                         .text_size(px(tokens::FS_MENU))
                         .line_height(px(18.0))
                         .font_weight(gpui::FontWeight(550.0))
+                        // `.conflict-banner__title { letter-spacing: -0.003em }` at 13px.
+                        .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_MENU))
                         .text_color(theme.text_1)
                         .child(title),
                 )

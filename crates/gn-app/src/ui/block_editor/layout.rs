@@ -416,6 +416,7 @@ fn push_run(
             color: Some(color),
             thickness: px(1.0),
         }),
+        letter_spacing: None,
     });
 }
 
@@ -515,6 +516,7 @@ fn code_block_runs(
             background_color: None,
             underline: None,
             strikethrough: None,
+            letter_spacing: None,
         })
         .collect()
 }
@@ -532,6 +534,7 @@ fn plain_runs(text: &str, mono: bool, options: &BlockEditorOptions, color: Hsla)
         background_color: None,
         underline: None,
         strikethrough: None,
+        letter_spacing: None,
     }]
 }
 

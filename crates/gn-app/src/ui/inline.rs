@@ -608,6 +608,7 @@ pub fn text_runs(
                 color: Some(style.color),
                 thickness: px(1.0),
             }),
+            letter_spacing: None,
         });
     }
     (SharedString::from(text), runs)

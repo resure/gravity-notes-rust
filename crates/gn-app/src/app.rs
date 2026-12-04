@@ -411,6 +411,7 @@ impl GravityNotes {
             placeholder_color: theme.text_3,
             selection_color: theme.text_selection(),
             caret_color: theme.text_1,
+            letter_spacing: Some(theme::track(theme::TRACK_CHROME, 12.5)),
         };
         let app = cx.entity();
         let app_submit = app.clone();
@@ -466,6 +467,7 @@ impl GravityNotes {
             placeholder_color: theme.text_4,
             selection_color: theme.text_selection(),
             caret_color: theme.text_1,
+            letter_spacing: Some(theme::track(theme::TRACK_TITLE, theme::FS_H1)),
         };
         let app = cx.entity();
         let app2 = app.clone();
@@ -1072,6 +1074,7 @@ impl GravityNotes {
             placeholder_color: self.theme.text_3,
             selection_color: self.theme.text_selection(),
             caret_color: self.theme.text_1,
+            letter_spacing: Some(theme::track(theme::TRACK_CHROME, 12.5)),
         };
         let search = self.search_input.clone();
         let _ = search.update(cx, |input, cx| input.set_style(search_style, cx));
@@ -1747,6 +1750,7 @@ impl GravityNotes {
             placeholder_color: self.theme.text_4,
             selection_color: self.theme.text_selection(),
             caret_color: self.theme.text_1,
+            letter_spacing: Some(theme::track(theme::TRACK_TITLE, theme::FS_H1)),
         }
     }
 
@@ -3119,6 +3123,7 @@ impl GravityNotes {
             placeholder_color: theme.text_4,
             selection_color: theme.text_selection(),
             caret_color: theme.text_1,
+            letter_spacing: Some(theme::track(theme::TRACK_CHROME, theme::FS_UI)),
         };
         let app = cx.entity();
         let blur_app = app.clone();

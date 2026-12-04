@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use gpui::{App, BoxShadow, Global, Hsla, Rgba, SharedString, point, px, rgb};
+use gpui::{App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, point, px, rgb};
 
 // ── Colour conversion ────────────────────────────────────────────────────────────────────────
 
@@ -261,6 +261,59 @@ pub const FS_H2: f32 = 20.0;
 pub const LH_H2: f32 = 27.0;
 pub const FS_H1: f32 = 27.0;
 pub const LH_H1: f32 = 33.0;
+
+// ── Tracking (CSS `letter-spacing`) ──────────────────────────────────────────────────────────
+//
+// The original declares tracking in `em` at the elements listed below; CSS's `em` resolves against
+// each element's own font size, so the port carries the em value and converts it where the text is
+// rendered. [`track`] is the conversion; the `TRACK_*` tokens are the CSS literals, named after the
+// role they play so a call site reads like the stylesheet it came from.
+//
+// gpui turns the pixel value into a CoreText kern attribute (see `vendor/gpui`'s macOS shaper), so
+// the tracking reaches every glyph shape: advances, wrapping, caret positions and selection
+// geometry all include it. Kern is applied *between* glyphs while CSS also adds spacing after the
+// last character; for a whole-line width that is one trailing step of sub-pixel size (documented as
+// a remaining deviation in `docs/PARITY_REPORT.md`).
+//
+// | token          | em       | CSS selector(s)                                                       |
+// |----------------|----------|-----------------------------------------------------------------------|
+// | `TRACK_CHROME` | -0.003em | `.g-button`, `.g-menu__item`, `.g-text-input__control`, note/folder/list rows, dialog labels |
+// | `TRACK_TITLE`  | -0.01em  | `.note-title` / `.note-title__measure` (27px 600)                     |
+// | `TRACK_HEADING`| -0.008em | `.g-dialog-header`, `.g-dialog-header__caption`, `.about__name`, `.error-boundary__title` (17px 600) |
+// | `TRACK_H1`     | -0.005em | `.note-preview__body.yfm h1`, `.folder-gate__title`                   |
+// | `TRACK_H2`     | -0.004em | `.note-preview__body.yfm h2`                                          |
+// | `TRACK_LABEL`  | +0.005em | `.folder-rail__group-label`, `.folder-gate__recents-label`, `.shortcuts__group-label`, `.gn-block-editor .menu-section` |
+// | `TRACK_HINT`   | +0.02em  | `.gn-menu-hint` (12px chord hints)                                    |
+// | `TRACK_BADGE`  | +0.04em  | `.file-type-badge` (the 8px TXT/TEXT chip)                            |
+
+/// Convert a CSS `letter-spacing` em value to pixels at the rendered font size.
+///
+/// `track(-0.003, 13.5)` is the default UI tracking: -0.0405px per glyph gap.
+pub fn track(em: f32, size: f32) -> Pixels {
+    px(em * size)
+}
+
+/// -0.003em — Sol's default UI tracking for text at 13.5px and up (buttons, menu rows, text fields,
+/// note-list/folder-rail rows, dialog labels, the backlinks source line, conflict banner title).
+pub const TRACK_CHROME: f32 = -0.003;
+/// -0.01em — the editable note title (`.note-title`, 27px 600).
+pub const TRACK_TITLE: f32 = -0.01;
+/// -0.008em — the 17px 600 dialog header, the About sheet's app name and the error card's title.
+pub const TRACK_HEADING: f32 = -0.008;
+/// -0.005em — the read-only preview's H1 and the folder gate's serif title.
+pub const TRACK_H1: f32 = -0.005;
+/// -0.004em — the read-only preview's H2.
+pub const TRACK_H2: f32 = -0.004;
+/// +0.005em — the all-caps-ish small group labels (folder rail, gate recents, shortcuts groups,
+/// the block editor's menu sections).
+pub const TRACK_LABEL: f32 = 0.005;
+/// +0.02em — the 12px chord hint beside a menu row (`.gn-menu-hint`).
+pub const TRACK_HINT: f32 = 0.02;
+/// +0.04em — the 8px TXT/TEXT file-type badge (`.file-type-badge`). The badge itself is not ported
+/// yet (note rows show their title instead), so the token is declared for the eventual port and
+/// pinned by the token test.
+#[allow(dead_code)]
+pub const TRACK_BADGE: f32 = 0.04;
 
 /// The note colour palette (`--gn-color-*` / `--gn-color-*-bg`), Notion's, used by the editor's
 /// block colours and the preview's `{red}(text)` spans.
@@ -723,5 +776,47 @@ mod tests {
         assert_eq!(TextWidth::Narrow.column(), Some(632.0));
         assert_eq!(TextWidth::Wide.column(), Some(952.0));
         assert_eq!(TextWidth::Unlimited.column(), None);
+    }
+
+    #[test]
+    fn track_converts_css_em_to_pixels_at_the_rendered_size() {
+        // CSS `letter-spacing` is relative to the element's own font size; f32 products round.
+        fn close(actual: Pixels, expected: f32) {
+            assert!(
+                (f32::from(actual) - expected).abs() < 1e-6,
+                "{actual:?} != {expected}"
+            );
+        }
+        close(track(-0.003, 13.5), -0.0405);
+        close(track(-0.01, 27.0), -0.27);
+        close(track(0.02, 12.0), 0.24);
+        close(track(0.0, 15.0), 0.0);
+    }
+
+    #[test]
+    fn tracking_tokens_match_the_stylesheet_literals() {
+        // One assertion per CSS declaration group; changing a token is a deliberate parity change.
+        assert_eq!(TRACK_CHROME, -0.003);
+        assert_eq!(TRACK_TITLE, -0.01);
+        assert_eq!(TRACK_HEADING, -0.008);
+        assert_eq!(TRACK_H1, -0.005);
+        assert_eq!(TRACK_H2, -0.004);
+        assert_eq!(TRACK_LABEL, 0.005);
+        assert_eq!(TRACK_HINT, 0.02);
+        assert_eq!(TRACK_BADGE, 0.04);
+        // The pixel values the shaper receives at the size each surface actually paints at.
+        fn close(actual: Pixels, expected: f32) {
+            assert!(
+                (f32::from(actual) - expected).abs() < 1e-6,
+                "{actual:?} != {expected}"
+            );
+        }
+        close(track(TRACK_CHROME, FS_UI), -0.0405);
+        close(track(TRACK_CHROME, FS_UI_SM), -0.036);
+        close(track(TRACK_HEADING, 17.0), -0.136);
+        close(track(TRACK_H1, FS_H1), -0.135);
+        close(track(TRACK_H2, FS_H2), -0.08);
+        close(track(TRACK_LABEL, FS_LABEL), 0.055);
+        close(track(TRACK_BADGE, 8.0), 0.32);
     }
 }

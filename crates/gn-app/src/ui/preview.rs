@@ -432,7 +432,14 @@ impl<'a> Preview<'a> {
             FontWeight::SEMIBOLD
         };
         let (color, background) = self.block_colors(block);
-        let content = self.inline_html_at(&block.html, size, line, color, weight);
+        // `.note-preview__body.yfm h1 { letter-spacing: -0.005em }`,
+        // `h2 { letter-spacing: -0.004em }`; h3–h6 declare none (and inherit nothing).
+        let tracking = match level {
+            1 => Some(crate::theme::track(crate::theme::TRACK_H1, size)),
+            2 => Some(crate::theme::track(crate::theme::TRACK_H2, size)),
+            _ => None,
+        };
+        let content = self.inline_html_at(&block.html, size, line, color, weight, tracking);
         let element = div().w_full().ml(px(indent)).child(content);
         self.paint_block_color(element, background, true)
     }
@@ -516,6 +523,7 @@ impl<'a> Preview<'a> {
             self.list_line,
             color,
             FontWeight::NORMAL,
+            None,
         );
         let row = div()
             .flex()
@@ -689,6 +697,7 @@ impl<'a> Preview<'a> {
             self.body * 1.2,
             color,
             FontWeight::NORMAL,
+            None,
         );
         let chevron = glyph(
             if collapsed {
@@ -785,6 +794,7 @@ impl<'a> Preview<'a> {
                     background_color: None,
                     underline: None,
                     strikethrough: None,
+                    letter_spacing: None,
                 }
             })
             .collect()
@@ -911,8 +921,14 @@ impl<'a> Preview<'a> {
         } else {
             FontWeight::NORMAL
         };
-        let content =
-            self.inline_html_at(html, self.body, self.body_line, self.theme.text_1, weight);
+        let content = self.inline_html_at(
+            html,
+            self.body,
+            self.body_line,
+            self.theme.text_1,
+            weight,
+            None,
+        );
         let mut cell = div()
             .w(px(width))
             .min_w_0()
@@ -1078,9 +1094,18 @@ impl<'a> Preview<'a> {
 
     fn inline_html(&self, html: &str, color: Hsla) -> AnyElement {
         let doc = self.doc(html);
-        self.inline_doc_at(&doc, self.body, self.body_line, color, FontWeight::NORMAL)
+        self.inline_doc_at(
+            &doc,
+            self.body,
+            self.body_line,
+            color,
+            FontWeight::NORMAL,
+            None,
+        )
     }
 
+    /// Shape one inline doc at the given face/size, with optional CSS `letter-spacing` applied to
+    /// every run (only the headings declare tracking in `NotePreview.css`).
     fn inline_html_at(
         &self,
         html: &str,
@@ -1088,9 +1113,10 @@ impl<'a> Preview<'a> {
         line: f32,
         color: Hsla,
         weight: FontWeight,
+        letter_spacing: Option<gpui::Pixels>,
     ) -> AnyElement {
         let doc = self.doc(html);
-        self.inline_doc_at(&doc, size, line, color, weight)
+        self.inline_doc_at(&doc, size, line, color, weight, letter_spacing)
     }
 
     /// Shape one inline doc at the given face/size.
@@ -1106,6 +1132,7 @@ impl<'a> Preview<'a> {
         line: f32,
         color: Hsla,
         weight: FontWeight,
+        letter_spacing: Option<gpui::Pixels>,
     ) -> AnyElement {
         if doc.runs.is_empty() {
             return div().into_any_element();
@@ -1115,9 +1142,9 @@ impl<'a> Preview<'a> {
             .iter()
             .any(|run| run.marks.code || run.marks.sup || run.marks.sub)
         {
-            return self.inline_run_row(doc, size, line, color, weight);
+            return self.inline_run_row(doc, size, line, color, weight, letter_spacing);
         }
-        let (text, runs) = self.text_runs(doc, color, weight);
+        let (text, runs) = self.text_runs(doc, color, weight, letter_spacing);
         if text.is_empty() {
             return div().into_any_element();
         }
@@ -1142,6 +1169,7 @@ impl<'a> Preview<'a> {
         doc: &InlineDoc,
         color: Hsla,
         weight: FontWeight,
+        letter_spacing: Option<gpui::Pixels>,
     ) -> (SharedString, Vec<TextRun>) {
         let mut text = String::new();
         let mut runs = Vec::with_capacity(doc.runs.len());
@@ -1151,7 +1179,7 @@ impl<'a> Preview<'a> {
                 continue;
             }
             text.push_str(&display);
-            runs.push(self.text_run(run, &display, color, weight));
+            runs.push(self.text_run(run, &display, color, weight, letter_spacing));
         }
         (text.into(), runs)
     }
@@ -1192,7 +1220,14 @@ impl<'a> Preview<'a> {
     }
 
     /// One gpui [`TextRun`] for `text`, which must be a slice of this run's display text.
-    fn text_run(&self, run: &Run, text: &str, color: Hsla, weight: FontWeight) -> TextRun {
+    fn text_run(
+        &self,
+        run: &Run,
+        text: &str,
+        color: Hsla,
+        weight: FontWeight,
+        letter_spacing: Option<gpui::Pixels>,
+    ) -> TextRun {
         let paint = self.run_paint(run, color, weight);
         TextRun {
             len: text.len(),
@@ -1210,6 +1245,7 @@ impl<'a> Preview<'a> {
                 color: Some(paint.color),
                 thickness: px(1.0),
             }),
+            letter_spacing,
         }
     }
 
@@ -1234,6 +1270,7 @@ impl<'a> Preview<'a> {
         line: f32,
         color: Hsla,
         weight: FontWeight,
+        letter_spacing: Option<gpui::Pixels>,
     ) -> AnyElement {
         let mut row = div()
             .flex()
@@ -1256,7 +1293,15 @@ impl<'a> Preview<'a> {
                         row = row.child(row_line_break());
                     }
                     if !part.is_empty() {
-                        row = row.child(self.code_chip(part, run, size, line, color, weight));
+                        row = row.child(self.code_chip(
+                            part,
+                            run,
+                            size,
+                            line,
+                            color,
+                            weight,
+                            letter_spacing,
+                        ));
                     }
                 }
             } else if run.marks.sup || run.marks.sub {
@@ -1265,15 +1310,28 @@ impl<'a> Preview<'a> {
                         row = row.child(row_line_break());
                     }
                     if !part.is_empty() {
-                        row = row.child(self.script_item(part, run, size, line, color, weight));
+                        row = row.child(self.script_item(
+                            part,
+                            run,
+                            size,
+                            line,
+                            color,
+                            weight,
+                            letter_spacing,
+                        ));
                     }
                 }
             } else {
                 for chunk in prose_chunks(&display) {
                     row = match chunk {
-                        ProseChunk::Word(word) => {
-                            row.child(self.prose_item(word, run, line, color, weight))
-                        }
+                        ProseChunk::Word(word) => row.child(self.prose_item(
+                            word,
+                            run,
+                            line,
+                            color,
+                            weight,
+                            letter_spacing,
+                        )),
                         ProseChunk::Break => row.child(row_line_break()),
                     };
                 }
@@ -1291,12 +1349,14 @@ impl<'a> Preview<'a> {
         line: f32,
         color: Hsla,
         weight: FontWeight,
+        letter_spacing: Option<gpui::Pixels>,
     ) -> AnyElement {
         div()
             .h(px(line))
             .child(
-                StyledText::new(SharedString::from(text.to_string()))
-                    .with_runs(vec![self.text_run(run, text, color, weight)]),
+                StyledText::new(SharedString::from(text.to_string())).with_runs(vec![
+                    self.text_run(run, text, color, weight, letter_spacing),
+                ]),
             )
             .into_any_element()
     }
@@ -1311,6 +1371,7 @@ impl<'a> Preview<'a> {
         line: f32,
         color: Hsla,
         weight: FontWeight,
+        letter_spacing: Option<gpui::Pixels>,
     ) -> AnyElement {
         let script_size = size * SCRIPT_SIZE_FACTOR;
         let delta = baseline_of(line, self.body_face_at(size))
@@ -1324,12 +1385,11 @@ impl<'a> Preview<'a> {
             .h(px(line))
             .relative()
             .top(px(offset))
-            .child(
-                div().text_size(px(script_size)).child(
-                    StyledText::new(SharedString::from(text.to_string()))
-                        .with_runs(vec![self.text_run(run, text, color, weight)]),
-                ),
-            )
+            .child(div().text_size(px(script_size)).child(
+                StyledText::new(SharedString::from(text.to_string())).with_runs(vec![
+                    self.text_run(run, text, color, weight, letter_spacing),
+                ]),
+            ))
             .into_any_element()
     }
 
@@ -1345,6 +1405,7 @@ impl<'a> Preview<'a> {
         line: f32,
         color: Hsla,
         weight: FontWeight,
+        letter_spacing: Option<gpui::Pixels>,
     ) -> AnyElement {
         let chip_size = size * CODE_SIZE_FACTOR;
         let face = self.code_face_at(size);
@@ -1353,7 +1414,7 @@ impl<'a> Preview<'a> {
         let pad_bottom = chip_size * CODE_CHIP_PAD_BOTTOM;
         // Where the pill has to start so that its text's baseline lands on the body's baseline.
         let offset = baseline_of(line, self.body_face_at(size)) - pad_top - face.ascent;
-        let mut text_run = self.text_run(run, text, color, weight);
+        let mut text_run = self.text_run(run, text, color, weight, letter_spacing);
         // The pill paints the wash; the run must not paint a second rectangle over it.
         text_run.background_color = None;
         div()

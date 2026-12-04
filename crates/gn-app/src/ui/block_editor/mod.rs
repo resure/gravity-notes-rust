@@ -3847,6 +3847,9 @@ impl BlockEditor {
             placeholder_color: self.options.text_4,
             selection_color: self.options.accent_selection,
             caret_color: self.options.text_1,
+            // The block editor's floating fields (`image-alt-input`, `tb-link-input`,
+            // `wiki-tip-input`, picker filter) declare no letter-spacing in editor.css.
+            letter_spacing: None,
         }
     }
 

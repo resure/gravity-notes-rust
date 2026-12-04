@@ -101,6 +101,8 @@ fn group_section(
             .text_size(px(tokens::FS_LABEL))
             .line_height(px(tokens::LH_LABEL))
             .font_weight(gpui::FontWeight::SEMIBOLD)
+            // `.shortcuts__group-label { letter-spacing: 0.005em }` at 11px.
+            .letter_spacing(tokens::track(tokens::TRACK_LABEL, tokens::FS_LABEL))
             .text_color(theme.text_3)
             .child(group),
     );

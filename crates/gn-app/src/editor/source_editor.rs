@@ -1202,6 +1202,7 @@ fn measure_average_char_width(
         background_color: None,
         underline: None,
         strikethrough: None,
+        letter_spacing: None,
     };
     let width = window
         .text_system()
@@ -2218,6 +2219,7 @@ impl SourceEditor {
                     color: Some(color),
                     thickness: px(1.0),
                 }),
+                letter_spacing: None,
             });
         }
         runs
