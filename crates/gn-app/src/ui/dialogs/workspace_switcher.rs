@@ -4,10 +4,18 @@
 //! are listed above the current one (which is badged, not pickable), and a pinned "Open Folder…"
 //! action sits below them, outside the filter. Removing an entry only drops it from recents; the
 //! notes on disk are untouched. This is a single-window port, so there is no "open in new window".
+//!
+//! Keyboard model: the shared [`super::move_to::listbox`] (the original's `useListboxNav`) owns
+//! ↑/↓ stepping (clamped, skipping the badged current workspace), ↵ opens the highlighted row,
+//! ⌘↵ opens it in a new window, ⌘⌫ drops it from recents and Esc closes. The first selectable row
+//! is pre-highlighted on open, so `⌃R ↵` hops straight to the most recent other workspace.
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, App, AsyncApp, Context, WeakEntity, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, AsyncApp, Context, FontWeight, KeyDownEvent, MouseMoveEvent, WeakEntity,
+    Window, div, prelude::*, px,
+};
 
 use crate::app::GravityNotes;
 use crate::storage::{WorkspaceEntry, remove_workspace};
@@ -16,6 +24,7 @@ use crate::ui::glyph::glyph;
 use crate::widgets::button::ButtonVariant;
 
 use super::chrome;
+use super::move_to::{highlighted_name, listbox};
 
 /// One row of the switcher: a workspace, or the pinned "Open Folder…" action.
 #[derive(Clone, Debug)]
@@ -37,13 +46,23 @@ pub fn render(
     let submit = {
         let app = app.clone();
         move |_window: &mut Window, cx: &mut App| {
-            let _ = app.update(cx, |this, cx| submit_first(this, cx));
+            let _ = app.update(cx, |this, cx| submit_active(this, cx));
         }
     };
     let input = chrome::ensure_filter(cx, &theme, "Filter workspaces\u{2026}", submit);
+    super::move_to::debug_apply_query(cx, &input, "workspaces");
     let query = chrome::query(cx);
     let rows = build_rows(state, &query);
+    let disabled: Vec<bool> = rows.iter().map(|row| row.disabled).collect();
+    // The original pre-highlights the first selectable row on open and on every query change.
+    let seed = seed_index(&rows);
+    let active = listbox::sync(cx, &query, &disabled, seed);
+    let scroll = listbox::scroll_handle(cx);
+    if active >= 0 {
+        scroll.scroll_to_item(active as usize);
+    }
 
+    let current_id = state.active.as_ref().map(|active| active.entry.id.clone());
     let mut list = div()
         .id("ws-switch-list")
         .flex()
@@ -52,6 +71,7 @@ pub fn render(
         .p(px(4.0))
         .max_h(px(320.0))
         .overflow_y_scroll()
+        .track_scroll(&scroll)
         .border_1()
         .border_color(theme.line)
         .rounded(px(tokens::R_MD))
@@ -70,14 +90,25 @@ pub fn render(
         );
     }
     for (index, row) in rows.iter().enumerate() {
-        list = list.child(row_element(&theme, &app, row, index, state));
+        list = list.child(row_element(
+            &theme,
+            &app,
+            row,
+            index,
+            active == index as isize,
+            &query,
+            current_id.as_deref(),
+        ));
     }
 
     let body = div()
         .flex()
         .flex_col()
         .child(chrome::filter_field(&theme, &input))
-        .child(list);
+        .child(list)
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+            handle_filter_key(this, event, cx)
+        }));
 
     let close = {
         let app = app.clone();
@@ -103,7 +134,7 @@ pub fn render(
                 .text_size(px(tokens::FS_PREVIEW))
                 .line_height(px(tokens::LH_PREVIEW))
                 .text_color(theme.text_4)
-                .child("\u{21b5} open \u{b7} \u{2318}\u{232b} remove"),
+                .child("\u{21b5} open \u{b7} \u{2318}\u{21b5} new window \u{b7} \u{2318}\u{232b} remove"),
         )
         .child(cancel);
 
@@ -167,12 +198,85 @@ fn row_matches(row: &Row, query: &str) -> bool {
             .is_some_and(|path| path.to_lowercase().contains(query))
 }
 
+/// The pre-highlighted row: the first selectable one (the most recent OTHER workspace, or the
+/// "Open Folder…" action when there is nothing else).
+fn seed_index(rows: &[Row]) -> isize {
+    rows.iter()
+        .position(|row| !row.disabled)
+        .map_or(-1, |index| index as isize)
+}
+
+/// ↑/↓ step the shared highlight; ⌘↵ opens the highlighted row in a new window and ⌘⌫ drops it
+/// from recents (`useListboxNav`'s `onEnter`/`onRemove`). Unmodified Enter reaches
+/// [`submit_active`] through the filter field's submit callback.
+fn handle_filter_key(
+    state: &mut GravityNotes,
+    event: &KeyDownEvent,
+    cx: &mut Context<GravityNotes>,
+) {
+    let keystroke = &event.keystroke;
+    if !keystroke.modifiers.modified() {
+        let delta = match keystroke.key.as_str() {
+            "down" => 1,
+            "up" => -1,
+            _ => return,
+        };
+        let disabled = disabled_flags(state, cx);
+        listbox::step(cx, &disabled, delta);
+        listbox::reveal(cx);
+        cx.notify();
+        return;
+    }
+    if !keystroke.modifiers.platform {
+        return;
+    }
+    match keystroke.key.as_str() {
+        "enter" => commit_active(state, cx, true),
+        // ⌘⌫ drops the highlighted workspace from recents (never the action row).
+        "backspace" | "delete" => {
+            let active = listbox::active(cx);
+            if active < 0 {
+                return;
+            }
+            let query = chrome::query(cx);
+            let rows = build_rows(state, &query);
+            let Some(row) = rows.get(active as usize) else {
+                return;
+            };
+            if row.disabled || row.open_folder {
+                return;
+            }
+            let id = row.id.clone();
+            remove_from_recents(state, &id, cx);
+        }
+        _ => {}
+    }
+}
+
+fn disabled_flags(state: &GravityNotes, cx: &mut Context<GravityNotes>) -> Vec<bool> {
+    let query = chrome::query(cx);
+    build_rows(state, &query)
+        .into_iter()
+        .map(|row| row.disabled)
+        .collect()
+}
+
+/// Drop `id` from the remembered workspaces (the original's `onRemove`; the notes stay on disk).
+fn remove_from_recents(state: &mut GravityNotes, id: &str, cx: &mut Context<GravityNotes>) {
+    remove_workspace(&mut state.workspaces, id);
+    state.persisted.workspaces.remove(id);
+    state.persisted.save();
+    cx.notify();
+}
+
 fn row_element(
     theme: &Theme,
     app: &gpui::Entity<GravityNotes>,
     row: &Row,
     index: usize,
-    state: &GravityNotes,
+    active: bool,
+    query: &str,
+    current_id: Option<&str>,
 ) -> impl IntoElement {
     let app = (*app).clone();
     let id = row.id.clone();
@@ -195,11 +299,28 @@ fn row_element(
     if row.open_folder {
         element = element.mt(px(4.0)).border_t_1().border_color(theme.line);
     }
+    if active {
+        element = element.bg(theme.bg_selected_strong);
+    }
     if !row.disabled {
         let hover_bg = theme.bg_hover;
         element = element
             .cursor_pointer()
             .hover(move |this| this.bg(hover_bg));
+    }
+    // Mouse motion tracks the keyboard highlight (the original's `onMouseMove`); disabled rows
+    // never take it.
+    {
+        let app = app.clone();
+        let disabled = row.disabled;
+        element = element.on_mouse_move(move |_event: &MouseMoveEvent, _window, cx: &mut App| {
+            if disabled || listbox::active(cx) == index as isize {
+                return;
+            }
+            listbox::set_active(cx, index as isize);
+            let app = app.clone();
+            let _ = app.update(cx, |_this, cx| cx.notify());
+        });
     }
     element = element.child(glyph(
         if row.open_folder {
@@ -210,12 +331,35 @@ fn row_element(
         15.0,
         theme.text_4,
     ));
-    let mut text = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .child(chrome::row_title(theme, row.name.clone()));
+    let mut text = div().flex().flex_col().flex_1().min_w_0().child(
+        // `.ws-switch__name` (via `row_title`): 13.5/18, 500, -0.003em, with the first filter
+        // match washed in the accent 30% token (`highlightMatch` + `.ws-switch__match`).
+        div()
+            .text_size(px(tokens::FS_UI))
+            .line_height(px(tokens::LH_UI))
+            .font_weight(FontWeight(500.0))
+            .letter_spacing(tokens::track(tokens::TRACK_CHROME, tokens::FS_UI))
+            .text_color(if row.disabled {
+                theme.text_4
+            } else {
+                theme.text_1
+            })
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(highlighted_name(
+                &row.name,
+                query,
+                if row.disabled {
+                    theme.text_4
+                } else {
+                    theme.text_1
+                },
+                theme.accent_selection,
+                FontWeight(500.0),
+                tokens::track(tokens::TRACK_CHROME, tokens::FS_UI),
+            )),
+    );
     if let Some(path) = &row.path {
         text = text.child(chrome::ellipsized_line(
             path.clone(),
@@ -292,10 +436,7 @@ fn row_element(
                     let remove_app = remove_app.clone();
                     let remove_id = remove_id.clone();
                     let _ = remove_app.update(cx, move |this, cx| {
-                        remove_workspace(&mut this.workspaces, &remove_id);
-                        this.persisted.workspaces.remove(&remove_id);
-                        this.persisted.save();
-                        cx.notify();
+                        remove_from_recents(this, &remove_id, cx);
                     });
                 }),
         );
@@ -304,53 +445,52 @@ fn row_element(
     if !row.disabled {
         let open_row = row.clone();
         let open_app = app.clone();
-        let current_id = state.active.as_ref().map(|active| active.entry.id.clone());
+        let current_id = current_id.map(str::to_string);
         element = element.on_click(move |_event: &gpui::ClickEvent, _window, cx: &mut App| {
-            let open_app = open_app.clone();
-            let open_row = open_row.clone();
+            let app = open_app.clone();
+            let row = open_row.clone();
             let current_id = current_id.clone();
-            let _ = open_app.update(cx, move |this, cx| {
-                if open_row.open_folder {
-                    this.close_dialog(cx);
-                    this.pick_folder(cx);
+            let _ = app.update(cx, move |this, cx| {
+                if current_id.as_deref() == Some(row.id.as_str()) {
                     return;
                 }
-                if current_id.as_deref() == Some(open_row.id.as_str()) {
-                    return;
-                }
-                if let Some(entry) = this
-                    .workspaces
-                    .iter()
-                    .find(|entry| entry.id == open_row.id)
-                    .cloned()
-                {
-                    this.close_dialog(cx);
-                    this.open_entry(entry, cx);
-                }
+                commit(this, cx, &row, false);
             });
         });
     }
     element
 }
 
-/// Enter: open the first enabled workspace, or the "Open Folder…" action when there is nothing
-/// else (matching the original's pre-highlighted row).
-pub fn submit_first(state: &mut GravityNotes, cx: &mut Context<GravityNotes>) {
+// ── Commit paths ─────────────────────────────────────────────────────────────────────────────
+
+/// Enter: commit the keyboard-highlighted row (the original's pre-highlighted ↵ target).
+pub fn submit_active(state: &mut GravityNotes, cx: &mut Context<GravityNotes>) {
+    commit_active(state, cx, false);
+}
+
+fn commit_active(state: &mut GravityNotes, cx: &mut Context<GravityNotes>, new_window: bool) {
+    let active = listbox::active(cx);
+    if active < 0 {
+        return;
+    }
     let query = chrome::query(cx);
     let rows = build_rows(state, &query);
-    let Some(row) = rows
-        .into_iter()
-        .find(|row| !row.disabled && !row.open_folder)
-        .or_else(|| {
-            build_rows(state, &query)
-                .into_iter()
-                .find(|row| !row.disabled)
-        })
-    else {
+    let Some(row) = rows.get(active as usize).cloned() else {
         return;
     };
+    commit(state, cx, &row, new_window);
+}
+
+/// Commit one row: open a workspace in place / in a new window, or pick a folder for the pinned
+/// action row.
+fn commit(state: &mut GravityNotes, cx: &mut Context<GravityNotes>, row: &Row, new_window: bool) {
+    if row.disabled {
+        return;
+    }
     if row.open_folder {
         state.close_dialog(cx);
+        // Original desktop can open a freshly picked folder in its own window
+        // (`onOpenFolderInNewWindow`); the port's picker only opens in place, so ⌘↵ falls back.
         state.pick_folder(cx);
         return;
     }
@@ -361,7 +501,11 @@ pub fn submit_first(state: &mut GravityNotes, cx: &mut Context<GravityNotes>) {
         .cloned()
     {
         state.close_dialog(cx);
-        state.open_entry(entry, cx);
+        if new_window {
+            state.open_workspace_in_new_window(row.id.clone(), cx);
+        } else {
+            state.open_entry(entry, cx);
+        }
     }
 }
 
@@ -489,5 +633,41 @@ mod tests {
         ));
         assert!(!row_matches(&row("Notes", Some("/Users/me/Notes")), "zzz"));
         assert!(!row_matches(&row("Notes", None), "users"));
+    }
+
+    #[test]
+    fn seed_highlight_is_the_first_selectable_row() {
+        // Others first, current workspace disabled, pinned action last.
+        let rows = vec![row("Work", Some("/Work")), row("Open Folder…", None)];
+        assert_eq!(seed_index(&rows), 0);
+        let rows = vec![Row {
+            disabled: true,
+            ..row("Current", Some("/Current"))
+        }];
+        assert_eq!(seed_index(&rows), -1);
+        let mut rows = vec![
+            Row {
+                disabled: true,
+                ..row("Current", Some("/Current"))
+            },
+            Row {
+                open_folder: true,
+                ..row("Open Folder…", None)
+            },
+        ];
+        assert_eq!(seed_index(&rows), 1);
+        // The action row matched by the filter keeps the same rule.
+        rows[0].disabled = false;
+        assert_eq!(seed_index(&rows), 0);
+    }
+
+    #[test]
+    fn highlighted_names_use_the_first_match_only() {
+        use super::super::move_to::first_match;
+        // `.ws-switch__match` marks the first case-insensitive occurrence, exactly like
+        // `highlightMatch`; the shared helper is unit-tested in `move_to::tests`.
+        assert_eq!(first_match("Monthly Notes", "not"), Some(8..11));
+        assert_eq!(first_match("Monthly Notes", ""), None);
+        assert_eq!(first_match("Monthly Notes", "zzz"), None);
     }
 }

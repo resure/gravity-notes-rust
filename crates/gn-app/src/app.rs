@@ -1378,6 +1378,18 @@ impl Render for GravityNotes {
                     this.on_save(window, cx)
                 }),
             )
+            // Escape cancels an in-flight pointer drag (note → folder rail, folder → folder)
+            // before anything else, like the original's browser drag-and-drop. Capture phase so a
+            // focused TextInput's own Escape handler can't swallow it; DnD visuals are gated on
+            // `has_active_drag`, so stopping the native drag clears the dimmed source row + drop
+            // highlight.
+            .capture_action(cx.listener(|_this, _: &crate::actions::Escape, window, cx| {
+                if cx.has_active_drag() {
+                    cx.stop_active_drag(window);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &crate::actions::Escape, window, cx| {
                 this.on_escape(window, cx)
             }))

@@ -9,6 +9,7 @@ use gpui::{
 
 use crate::app::{GravityNotes, format};
 use crate::theme::{self as tokens, Theme};
+use crate::ui::folder_rail::{self, DraggedItem, DraggedNote};
 use crate::ui::glyph::glyph;
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 324.0;
@@ -78,6 +79,12 @@ pub fn render(
         Some(crate::app::MenuKind::NoteRow(id)) => Some(id.clone()),
         _ => None,
     };
+    // The note row being dragged (native gpui drag, or a `GN_DEBUG` synthetic one) dims as the
+    // port's stand-in for the browser's drag ghost (`NoteList.tsx` `draggable={!editing}`).
+    let dragging_note = match folder_rail::active_drag(cx) {
+        Some(DraggedItem::Note(id)) => Some(id),
+        _ => None,
+    };
     let list = uniform_list("note-list-rows", notes.len(), move |range, window, _cx| {
         let mut rows = Vec::new();
         for index in range {
@@ -89,6 +96,8 @@ pub fn render(
             let icon = icons.get(&note.id).cloned();
             let show_actions = hovered.as_deref() == Some(note.id.as_str())
                 || menu_note.as_deref() == Some(note.id.as_str());
+            let renaming = renaming_note.as_deref() == Some(note.id.as_str());
+            let dragging = dragging_note.as_deref() == Some(note.id.as_str());
             let row = row(
                 &list_theme,
                 window,
@@ -101,15 +110,16 @@ pub fn render(
                 row_width,
                 show_icons,
                 icon.as_deref(),
-                renaming_note.as_deref() == Some(note.id.as_str()),
+                renaming,
+                dragging,
                 &rename_input,
             );
             let id = note.id.clone();
             let entity = list_entity.clone();
             let entity_for_menu = list_entity.clone();
             let id_for_menu = note.id.clone();
-            rows.push(
-                row.on_click(move |_, _window, cx| {
+            let mut element = row
+                .on_click(move |_, _window, cx| {
                     entity.update(cx, |this, cx| this.open_note(id.clone(), cx));
                 })
                 .on_mouse_down(gpui::MouseButton::Right, move |_, _window, cx| {
@@ -137,8 +147,21 @@ pub fn render(
                             }
                         });
                     }
-                }),
-            );
+                });
+            // The original's `draggable={!editing}`: an inline rename must keep the pointer for
+            // text selection instead of starting a drag. Dragging is armed only after gpui's 2px
+            // slop, so a plain click still opens the note (the click handler above).
+            if !renaming {
+                let drag_id = note.id.clone();
+                element = element.on_drag(
+                    DraggedNote { id: drag_id },
+                    |value, _offset, _window, cx| {
+                        folder_rail::begin_drag(cx, DraggedItem::Note(value.id.clone()));
+                        cx.new(|_| folder_rail::DragAvatar)
+                    },
+                );
+            }
+            rows.push(element);
         }
         rows
     })
@@ -267,6 +290,7 @@ fn row(
     show_icons: bool,
     icon: Option<&str>,
     renaming: bool,
+    dragging: bool,
     rename_input: &gpui::Entity<crate::widgets::text_input::TextInput>,
 ) -> gpui::Stateful<gpui::Div> {
     let t = theme.clone();
@@ -441,6 +465,8 @@ fn row(
                 }
             }
         })
+        // The port's stand-in for the browser's drag ghost: fade the source row in place.
+        .when(dragging, |this| this.opacity(0.5))
         .when(show_icons, |this| {
             this.child(crate::ui::panels::icon_tile_with(&t, icon))
         })

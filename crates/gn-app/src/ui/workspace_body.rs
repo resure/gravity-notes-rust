@@ -1,4 +1,11 @@
 //! `.workspace__body` — the panel row: folder rail, note list, editor (plus the panel dividers).
+//!
+//! The body is also where two app-wide interaction seams are serviced, because it renders on every
+//! frame of an open workspace ahead of the overlays:
+//! * the `GN_DEBUG` drag-and-drop harness (`dragnote:` / `dragfolder:` / `dropnote:` /
+//!   `dropfolder:` — see [`super::folder_rail::debug`]); and
+//! * focus save/restore around the two filter dialogs (the original's `Modal` hands focus back to
+//!   whatever was focused before it opened — `useListboxNav`'s "pending focus after close").
 
 use gpui::{Context, IntoElement, Size, div, prelude::*};
 
@@ -7,11 +14,60 @@ use crate::theme as tokens;
 
 use super::{editor_pane, folder_rail, note_list, panel_resizer};
 
+/// The window focus when one of the two filter dialogs opened, restored when it closes.
+#[derive(Default)]
+struct DialogFocus {
+    /// Whether the previous frame had one of the filter dialogs open.
+    was_open: bool,
+    /// The focused element at the moment the dialog opened.
+    previous: Option<gpui::FocusHandle>,
+}
+
+impl gpui::Global for DialogFocus {}
+
+/// Keep focus continuity across the filter dialogs: capture the focused surface when one opens and
+/// hand focus back when it closes. Runs before the dialog layer's own deferred `focus_layer` call,
+/// so the capture sees the pre-dialog surface and the restore lands after the close.
+fn sync_dialog_focus(state: &GravityNotes, cx: &mut Context<GravityNotes>) {
+    let mine = matches!(
+        state.open_dialog,
+        Some(crate::app::DialogKind::MoveTo { .. } | crate::app::DialogKind::WorkspaceSwitcher)
+    );
+    let was_open = cx.default_global::<DialogFocus>().was_open;
+    if mine == was_open {
+        return;
+    }
+    cx.default_global::<DialogFocus>().was_open = mine;
+    if mine {
+        let Some(window) = cx.active_window() else {
+            return;
+        };
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_view, window, cx| {
+                let focused = window.focused(cx);
+                cx.default_global::<DialogFocus>().previous = focused;
+            });
+        });
+    } else {
+        let previous = cx.default_global::<DialogFocus>().previous.take();
+        let (Some(handle), Some(window)) = (previous, cx.active_window()) else {
+            return;
+        };
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_view, window, _cx| window.focus(&handle));
+        });
+    }
+}
+
 pub fn render(
     state: &GravityNotes,
     viewport: Size<gpui::Pixels>,
     cx: &mut Context<GravityNotes>,
 ) -> impl IntoElement {
+    #[cfg(debug_assertions)]
+    folder_rail::debug::apply(state, cx);
+    sync_dialog_focus(state, cx);
+
     let theme = state.theme.clone();
     let viewport_width = f32::from(viewport.width);
     // Narrow windows use the original's single-pane push layout (`useIsNarrow`): the list and the
