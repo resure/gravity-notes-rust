@@ -17,13 +17,36 @@ mkdir -p "$OUT"
 TMP=$(mktemp -d)
 
 ./scripts/make-demo-vault.sh >/dev/null
+# Extra fixture for the editor surfaces.
+cat > "$GN_DATA_DIR/demo-vault/Evidence Note.md" <<'EOF'
+# Evidence checklist  {#release}
+
+A code block to hover:
+
+```ts
+export const answer: number = 42;
+```
+
+[Design notes](https://example.com/design) and a wiki link: [[Welcome to Gravity Notes]].
+
+> [!warning] Heads up
+> Watch the migration before shipping.
+
+| Tool | Status |
+| --- | --- |
+| Editor | done |
+
+![Storage diagram](Attachments/diagram.png)
+
+Ths sentense has mispeled words.
+EOF
 cargo build -q
 
 shoot() { # name, GN_DEBUG script, extra env (GN_BLOCK_DEBUG), width, height, wait
   local name="$1" script="$2" block_env="$3" w="$4" h="$5" wait="$6"
   pkill -x gravity-notes 2>/dev/null || true
   sleep 0.4
-  GN_WINDOW_SIZE="${w}x${h}" GN_BLOCK_DEBUG="$block_env" GN_DEBUG_DELAY_MS="${GN_DEBUG_DELAY_MS:-2600}" \
+  GN_WINDOW_SIZE="${w}x${h}" GN_BLOCK_DEBUG="$block_env" GN_DEBUG_DELAY_MS="${GN_DEBUG_DELAY_MS:-4200}" \
     ./scripts/debug-shot.sh "$script" "$TMP/$name.png" "$wait" >/dev/null 2>&1 || true
   pkill -x gravity-notes 2>/dev/null || true
 }
@@ -44,6 +67,23 @@ shoot 13-note-menu      "theme:light,menu:note"          ""  1100 740 5000
 shoot 14-settings       "theme:light,dialog:settings"    ""  1100 740 5000
 shoot 15-shortcuts      "theme:light,dialog:shortcuts"   ""  1100 740 5000
 shoot 16-attachments    "theme:light,dialog:attachments" ""  1100 740 5000
+# Pass-4/5 editor surfaces (need the fixture note the script creates below).
+shoot 19-code-toolbar   "theme:light,openid:Evidence Note.md" "codetoolbar"  1100 900 5000
+shoot 20-language-picker "theme:light,openid:Evidence Note.md" "langpicker"  1100 900 5000
+shoot 21-wiki-tip       "theme:light,openid:Evidence Note.md" "wikitip"      1100 900 5000
+shoot 22-image-resize   "theme:light,openid:Evidence Note.md" "imageresize"  1100 900 5000
+shoot 23-anchor-editor  "theme:light,openid:Evidence Note.md" "anchormenu"   1100 900 5000
+shoot 24-link-tip       "theme:light,openid:Evidence Note.md" "linktip"      1100 900 5000
+shoot 25-table-paste    "theme:light,openid:Evidence Note.md" "tablepaste"   1100 900 5000
+# Drag & drop + dialog listbox UX.
+shoot 26-drag-note      "theme:light,rail,dragnote:Work" "" 1100 740 5000
+shoot 27-drag-folder    "theme:light,rail,dragfolder:Recipes>Work" "" 1100 740 5000
+shoot 28-move-to        "theme:light,dialog:moveto,moveto:Work" "" 1100 740 5000
+shoot 29-workspaces     "theme:light,dialog:workspaces,workspaces:demo" "" 1100 740 5000
+# Software update sheet (state injected; the real check needs network).
+shoot 30-update         "theme:light,updatestate:available,dialog:update" "" 1000 760 5200
+# Spell-check underlines on a scratch note.
+shoot 31-spellcheck     "theme:light,spellcheck,openid:Evidence Note.md" "" 1100 900 5000
 shoot 17-narrow-list    "theme:light,mobile:list"        ""  560 700 5000
 shoot 18-narrow-editor  "theme:light,mobile:editor"      ""  560 700 5000
 shoot 19-narrow-drawer  "theme:light,mobile:list,drawer" ""  560 700 5000
