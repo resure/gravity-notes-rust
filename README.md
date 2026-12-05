@@ -55,11 +55,15 @@ docs/            port plan, status log, block-editor design, parity report
   editor fonts, text-width presets, optional editor toolbar.
 - Popup menus, eight dialogs, toasts, resizable panels, narrow single-pane layout, multiple
   windows, native image loading with a zoom lightbox, and the original's keyboard table.
+- Drag and drop between the note list and folder rail (move into folders, re-parent folders), a real
+  macOS menu bar (Edit routes to the focused editor), spell checking via NSSpellChecker, syntax
+  highlighting in 36 languages, an update check with the original's Update sheet, and IME support.
+- A double-clickable `dist/Gravity Notes.app` bundle with the app icon and identity.
 
 ## Tests and verification
 
 ```sh
-cargo test                 # 395 core + ~300 app tests
+cargo test --workspace     # 395 core + 455 app tests
 cargo check
 ```
 
@@ -72,6 +76,7 @@ Screenshot/behaviour verification without synthetic input events (macOS blocks t
 sessions):
 
 ```sh
+# Test runs use an isolated data directory (target/capture-data), never your real Gravity Notes data.
 ./scripts/make-demo-vault.sh                       # deterministic fixture vault
 ./scripts/capture-app.sh out.png                   # capture the live window
 ./scripts/debug-shot.sh "theme:dark,mode:preview" out.png 4000
@@ -81,3 +86,7 @@ GN_BLOCK_DEBUG=slash ./target/debug/gravity-notes  # block-editor surfaces (menu
 `docs/PARITY_REPORT.md` tracks every feature against the original with evidence and the known
 platform gaps (gpui has no letter-spacing/per-run font size/rich-text caret; those deviations are
 documented there).
+
+`docs/PARITY_REPORT.md` is the feature-by-feature parity report (with the documented platform
+deviations), and `docs/evidence/` holds the 35-surface native capture set that
+`scripts/capture-evidence.sh` regenerates.
