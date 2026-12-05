@@ -33,6 +33,7 @@ use super::document::{Cursor, EditorDocument};
 use super::menus;
 use super::styles::{self, BlockStyle};
 use super::table::CellPos;
+use super::url;
 use crate::theme::NoteColor;
 use crate::ui::images::ImageSize;
 use crate::ui::inline::{InlineDoc, Marks};
@@ -378,6 +379,7 @@ fn push_run(
     options: &BlockEditorOptions,
     len: usize,
     spell: bool,
+    url: bool,
 ) {
     let mut color = if style.dim {
         options.text_3
@@ -394,7 +396,10 @@ fn push_run(
     if let Some(note_color) = marks.bg_color {
         background = Some(options.note_color_bgs[note_color_index(note_color)]);
     }
-    if marks.link.is_some() {
+    // A bare `http(s)://` URL is a link the file does not carry: the run is painted in the link ink
+    // (`editor.css`'s `.url-link`), exactly like a real `[text](url)` run, but the document keeps the
+    // plain text and Markdown is untouched.
+    if marks.link.is_some() || url {
         color = options.link;
     }
     let mono = style.mono || marks.code || marks.samp;
@@ -415,8 +420,9 @@ fn push_run(
     };
     // A spell-check squiggle only paints where the run carries no underline of its own: marks,
     // links and broken chips keep their decoration (the original's `<u>`/`<a>` overrode the
-    // WebKit squiggle the same way), and prose ink is where a dictionary underline belongs.
-    let underline = if marks.underline || marks.link.is_some() {
+    // WebKit squiggle the same way), and prose ink is where a dictionary underline belongs. A bare
+    // URL takes the same solid link underline its CSS class asks for.
+    let underline = if marks.underline || marks.link.is_some() || url {
         Some(UnderlineStyle {
             color: Some(color),
             thickness: px(1.0),
@@ -447,13 +453,14 @@ fn push_run(
     });
 }
 
-/// Whether a byte range overlaps any of the (sorted, non-overlapping) spell-check ranges.
-fn overlaps_spell(spell: &[Range<usize>], from: usize, to: usize) -> bool {
-    if spell.is_empty() || from >= to {
+/// Whether a byte range overlaps any of the (sorted, non-overlapping) decoration ranges — the
+/// spell-check squiggles, or the bare-URL link runs.
+fn overlaps_ranges(ranges: &[Range<usize>], from: usize, to: usize) -> bool {
+    if ranges.is_empty() || from >= to {
         return false;
     }
-    let index = spell.partition_point(|range| range.end <= from);
-    spell
+    let index = ranges.partition_point(|range| range.end <= from);
+    ranges
         .get(index)
         .is_some_and(|range| range.start < to && range.end > from)
 }
@@ -504,12 +511,15 @@ fn spell_signature(spell: &[Range<usize>]) -> u64 {
 /// selection can be painted through gpui's own text background.
 ///
 /// `spell` holds the misspelled byte ranges of `doc.text()` (empty when Settings › Check spelling
-/// is off); runs are split at their boundaries and underlined with gpui's wavy style.
+/// is off); run starts are split at their boundaries and underlined with gpui's wavy style. `urls`
+/// holds the bare `http(s)://` URLs of `doc.text()` (see [`url::doc_urls`]) — those runs paint in
+/// the link ink, with the same underline a real link run gets.
 pub fn inline_runs(
     doc: &InlineDoc,
     options: &BlockEditorOptions,
     style: &RunStyle,
     spell: &[Range<usize>],
+    urls: &[Range<usize>],
 ) -> (SharedString, Vec<TextRun>) {
     let text = doc.text();
     let total = text.len();
@@ -524,6 +534,11 @@ pub fn inline_runs(
     }
     // Split at every misspelling boundary: the squiggle must cover the word, not the whole run.
     for range in spell {
+        cuts.push(range.start.min(total));
+        cuts.push(range.end.min(total));
+    }
+    // And at every bare-URL boundary: only the URL itself becomes a link run.
+    for range in urls {
         cuts.push(range.start.min(total));
         cuts.push(range.end.min(total));
     }
@@ -560,7 +575,8 @@ pub fn inline_runs(
                 style,
                 options,
                 to - from,
-                overlaps_spell(spell, from, to),
+                overlaps_ranges(spell, from, to),
+                overlaps_ranges(urls, from, to),
             );
             if let Some(mut run) = sub.pop() {
                 if selected {
@@ -1255,16 +1271,23 @@ pub struct WikiLayout<'a> {
 ///
 /// `spell` holds the misspelled byte ranges of the block's *source* text; they are mapped through
 /// the decoration's offset table so a squiggle lands on the same word even when hidden `[[` brackets
-/// shifted the display text.
+/// shifted the display text. `urls` holds the block's bare URLs the same way: the scan runs on the
+/// source text (chips and real links are opaque), the paint follows the decorated text.
 pub fn decorated_runs(
     decorated: &Decorated,
     options: &BlockEditorOptions,
     style: &RunStyle,
     spell: &[Range<usize>],
+    urls: &[Range<usize>],
 ) -> (SharedString, Vec<TextRun>) {
     let text = decorated.text.as_str();
     let total = text.len();
     let spell: Vec<Range<usize>> = spell
+        .iter()
+        .map(|range| decorated.display_offset(range.start)..decorated.display_offset(range.end))
+        .filter(|range| range.start < range.end)
+        .collect();
+    let urls: Vec<Range<usize>> = urls
         .iter()
         .map(|range| decorated.display_offset(range.start)..decorated.display_offset(range.end))
         .filter(|range| range.start < range.end)
@@ -1289,6 +1312,11 @@ pub fn decorated_runs(
     }
     // Split at the mapped misspelling boundaries so the squiggle covers the word only.
     for range in &spell {
+        cuts.push(range.start.min(total));
+        cuts.push(range.end.min(total));
+    }
+    // Split at the mapped bare-URL boundaries so only the URL itself is inked like a link.
+    for range in &urls {
         cuts.push(range.start.min(total));
         cuts.push(range.end.min(total));
     }
@@ -1326,7 +1354,8 @@ pub fn decorated_runs(
                 style,
                 options,
                 to - from,
-                overlaps_spell(&spell, from, to),
+                overlaps_ranges(&spell, from, to),
+                overlaps_ranges(&urls, from, to),
             );
             let Some(mut text_run) = sub.pop() else {
                 continue;
@@ -1788,10 +1817,18 @@ pub fn layout_document(
                     let decorated = decorate::decorate(&input.inline, &spans, &expanded, |span| {
                         is_broken(&span.target)
                     });
+                    // Bare `http(s)://` URLs paint as links although the file keeps them as text (see
+                    // `url.rs`). The scan runs on the block's source text; `<code>`/`<a>` runs and
+                    // the wiki spans are opaque, exactly like the original's `decorateUrls` walking
+                    // around `<code>`, `<a>` and `.wiki-link` spans in the block's HTML.
+                    let wiki_ranges: Vec<Range<usize>> =
+                        spans.iter().map(|span| span.range.clone()).collect();
+                    let urls = url::doc_urls(&input.inline, &wiki_ranges);
+                    let url_slice: &[Range<usize>] = &urls;
                     let (text, runs) = if decorated.is_decorated() {
-                        decorated_runs(&decorated, options, &run_style, spell_slice)
+                        decorated_runs(&decorated, options, &run_style, spell_slice, url_slice)
                     } else {
-                        inline_runs(&input.inline, options, &run_style, spell_slice)
+                        inline_runs(&input.inline, options, &run_style, spell_slice, url_slice)
                     };
                     let mut key = make_key(
                         ShapeTag::Block,
@@ -2002,6 +2039,47 @@ struct LaidTable {
     height: Pixels,
 }
 
+/// The misspelled byte ranges of one table cell, gated by Settings › Editor › "Check spelling".
+///
+/// Shares [`spellcheck::misspelled_ranges`] (and its memo cache) with the prose blocks, so a note
+/// with tables costs one dictionary question per distinct cell text, not one per frame.
+fn table_cell_spell(inline: &InlineDoc, options: &BlockEditorOptions) -> Rc<Vec<Range<usize>>> {
+    if !options.check_spelling {
+        return Rc::new(Vec::new());
+    }
+    spellcheck::misspelled_ranges(&inline.text())
+}
+
+/// The styled runs of one table cell.
+///
+/// A cell has no selection/mark state of its own (its caret is painted from
+/// [`DocLayout::table_caret_rect`] and its IME composition from the focused-cell overlay), but the
+/// inline marks and the wavy spell-check underlines come from the same builder prose blocks use.
+fn table_cell_runs(
+    inline: &InlineDoc,
+    options: &BlockEditorOptions,
+    body_color: Hsla,
+    weight: FontWeight,
+    spell: &[Range<usize>],
+) -> (SharedString, Vec<TextRun>) {
+    inline_runs(
+        inline,
+        options,
+        &RunStyle {
+            base_color: body_color,
+            weight,
+            mono: false,
+            italic: false,
+            strike: false,
+            dim: false,
+            selection: None,
+            marked: None,
+        },
+        spell,
+        &[],
+    )
+}
+
 fn layout_table(
     table: &TableData,
     cache: &mut ShapingCache,
@@ -2034,24 +2112,14 @@ fn layout_table(
         if inline.is_empty() {
             return None;
         }
-        // Table cells are shaped through their own path and are not spell-checked yet: the
-        // browser did underline them (they inherit the pane's `spellcheck`), so this is a known
-        // gap rather than a parity decision — the prose block arms are the ported surface.
-        let (text, runs) = inline_runs(
-            &inline,
-            options,
-            &RunStyle {
-                base_color: body_color,
-                weight,
-                mono: false,
-                italic: false,
-                strike: false,
-                dim: false,
-                selection: None,
-                marked: None,
-            },
-            &[],
-        );
+        // Table cells are `contenteditable` in the original too, so they inherited the pane's
+        // `spellCheck` and the browser underlined their misspellings. The cell shaping path is
+        // separate from the prose arms, but it feeds the same run builder, so the same wavy
+        // `--danger` decoration applies here (gated by the same preference and memoised in the same
+        // checker cache). Table cells are NOT URL-decorated: the original runs `decorateUrls` on a
+        // block's own html, and a table cell's html is stored outside it.
+        let spell = table_cell_spell(&inline, options);
+        let (text, runs) = table_cell_runs(&inline, options, body_color, weight, &spell);
         let key = make_key(
             ShapeTag::Cell,
             &text,
@@ -2066,6 +2134,8 @@ fn layout_table(
             flags,
             body_color,
         );
+        // A cell whose text gains/loses a squiggle must re-shape: same fingerprint rule as blocks.
+        let key = key.with_spell(spell_signature(&spell));
         Some(shape_cached(
             cache,
             window,
@@ -2195,7 +2265,7 @@ mod tests {
     #[test]
     fn decorated_runs_cover_exactly_the_display_text() {
         let decorated = decorated("a [[Note]] b", &[false], &[false]);
-        let (text, runs) = decorated_runs(&decorated, &options(), &plain_style(None), &[]);
+        let (text, runs) = decorated_runs(&decorated, &options(), &plain_style(None), &[], &[]);
         assert_eq!(text.as_ref(), "a Note b");
         assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
     }
@@ -2204,7 +2274,7 @@ mod tests {
     fn chip_runs_use_link_ink_and_a_wash() {
         let decorated = decorated("a [[Note]] b", &[false], &[false]);
         let options = options();
-        let (text, runs) = decorated_runs(&decorated, &options, &plain_style(None), &[]);
+        let (text, runs) = decorated_runs(&decorated, &options, &plain_style(None), &[], &[]);
         let chip_start = text.find("Note").expect("chip text");
         let mut cursor = 0usize;
         let mut chip_run = None;
@@ -2224,7 +2294,7 @@ mod tests {
     fn broken_chips_are_muted_and_underlined() {
         let decorated = decorated("[[Missing]]", &[false], &[true]);
         let options = options();
-        let (_, runs) = decorated_runs(&decorated, &options, &plain_style(None), &[]);
+        let (_, runs) = decorated_runs(&decorated, &options, &plain_style(None), &[], &[]);
         let chip = runs.first().expect("one run");
         assert_eq!(chip.color, options.text_3);
         assert!(chip.underline.is_some());
@@ -2236,7 +2306,7 @@ mod tests {
         let decorated = decorated("a [[Note]] b", &[false], &[false]);
         // Source 2..9 covers `[[Note`; the decorated equivalent is 2..7.
         let options = options();
-        let (_, runs) = decorated_runs(&decorated, &options, &plain_style(Some((2, 10))), &[]);
+        let (_, runs) = decorated_runs(&decorated, &options, &plain_style(Some((2, 10))), &[], &[]);
         let selected: Vec<&TextRun> = runs
             .iter()
             .filter(|run| run.background_color == Some(options.accent_selection))
@@ -2264,7 +2334,7 @@ mod tests {
     fn misspelled_ranges_paint_as_wavy_danger_underlines() {
         let doc = InlineDoc::parse("teh quikc brownn foxx");
         let options = options();
-        let (text, runs) = inline_runs(&doc, &options, &plain_style(None), &[0..3, 4..9]);
+        let (text, runs) = inline_runs(&doc, &options, &plain_style(None), &[0..3, 4..9], &[]);
         assert_eq!(text.as_ref(), "teh quikc brownn foxx");
         // The misspelled bytes (0..3 = "teh", 4..9 = "quikc") carry exactly the squiggle; the
         // clean remainder of the block is not underlined.
@@ -2283,7 +2353,7 @@ mod tests {
         // `<u>` keeps its solid underline; the plain word next to it gets the wavy squiggle.
         let doc = InlineDoc::parse("<u>teh</u> quikc");
         let options = options();
-        let (_, runs) = inline_runs(&doc, &options, &plain_style(None), &[0..3, 4..9]);
+        let (_, runs) = inline_runs(&doc, &options, &plain_style(None), &[0..3, 4..9], &[]);
         let mut offset = 0usize;
         let mut first = None;
         let mut second = None;
@@ -2309,7 +2379,7 @@ mod tests {
         // the link text itself is misspelled.
         let doc = InlineDoc::parse("<a href=\"https://example.com\">teh</a> quikc");
         let options = options();
-        let (_, runs) = inline_runs(&doc, &options, &plain_style(None), &[0..3, 4..9]);
+        let (_, runs) = inline_runs(&doc, &options, &plain_style(None), &[0..3, 4..9], &[]);
         let mut offset = 0usize;
         let mut link = None;
         let mut prose = None;
@@ -2353,7 +2423,7 @@ mod tests {
         // "a [[Note]] teh": the chip hides four bytes, so source 11..14 ("teh") is display 7..10.
         let decorated = decorated("a [[Note]] teh", &[false], &[false]);
         let options = options();
-        let (text, runs) = decorated_runs(&decorated, &options, &plain_style(None), &[11..14]);
+        let (text, runs) = decorated_runs(&decorated, &options, &plain_style(None), &[11..14], &[]);
         assert_eq!(text.as_ref(), "a Note teh");
         let wavy = wavy_runs(&runs);
         assert_eq!(
@@ -2438,5 +2508,177 @@ mod tests {
         );
         assert_eq!(code_block_flags(None), 10);
         assert_eq!(code_block_flags(Some("")), 10);
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Pass 7: bare URLs and table-cell spell checking
+    // -------------------------------------------------------------------------------------
+
+    /// The runs covering `[from, to)` of the shaped text, with their byte ranges.
+    fn runs_in(runs: &[TextRun], from: usize, to: usize) -> Vec<(usize, usize, TextRun)> {
+        let mut offset = 0usize;
+        let mut found = Vec::new();
+        for run in runs {
+            let start = offset;
+            offset += run.len;
+            if start < to && offset > from {
+                found.push((start, offset, run.clone()));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn bare_urls_paint_in_link_ink_with_a_link_underline() {
+        let doc = InlineDoc::parse("see https://example.com/a. now");
+        let options = options();
+        let text = doc.text();
+        let start = text.find("https://").expect("url start");
+        let end = start + "https://example.com/a".len();
+        let urls = url::doc_urls(&doc, &[]);
+        assert_eq!(urls, vec![start..end], "trailing `.` stays outside the URL");
+
+        let (shaped, runs) = inline_runs(&doc, &options, &plain_style(None), &[], &urls);
+        assert_eq!(shaped.as_ref(), text);
+        let url_runs = runs_in(&runs, start, end);
+        assert!(!url_runs.is_empty());
+        for (.., run) in &url_runs {
+            assert_eq!(run.color, options.link, "a bare URL uses the link ink");
+            let underline = run.underline.as_ref().expect("a URL is underlined");
+            assert!(!underline.wavy, "the URL gets a link's solid underline");
+            assert_eq!(underline.color, Some(options.link));
+        }
+        // The surrounding prose keeps the block ink and no underline.
+        for (.., run) in runs_in(&runs, 0, start) {
+            assert_eq!(run.color, options.text_1);
+            assert!(run.underline.is_none());
+        }
+        assert_eq!(
+            runs.iter().map(|run| run.len).sum::<usize>(),
+            text.len(),
+            "the URL cuts drop no bytes"
+        );
+    }
+
+    #[test]
+    fn a_bare_url_keeps_its_link_underline_over_the_spell_squiggle() {
+        // A dictionary does not normally flag a URL, but the painting rule is the same as for a real
+        // link: the URL's own solid underline wins over the wavy squiggle.
+        let doc = InlineDoc::parse("https://example.com");
+        let options = options();
+        let (_, runs) = inline_runs(&doc, &options, &plain_style(None), &[0..5], &[0..19]);
+        let run = runs.first().expect("one run");
+        assert_eq!(run.color, options.link);
+        let underline = run.underline.as_ref().expect("underline");
+        assert!(!underline.wavy);
+        assert_eq!(underline.color, Some(options.link));
+    }
+
+    #[test]
+    fn bare_url_decoration_follows_the_wiki_decoration_mapping() {
+        // Collapsing the chip hides four bytes, so the URL's display range moves left by four even
+        // though the scan ran on the source text.
+        let html = "a [[Note]] then https://example.com/x";
+        let doc = InlineDoc::parse(html);
+        let spans = decorate::wiki_spans(&doc.text());
+        let decorated = decorate::decorate(&doc, &spans, &[false], |_| false);
+        let wiki_ranges: Vec<Range<usize>> = spans.iter().map(|span| span.range.clone()).collect();
+        let urls = url::doc_urls(&doc, &wiki_ranges);
+        assert_eq!(urls.len(), 1);
+        let options = options();
+        let (text, runs) = decorated_runs(&decorated, &options, &plain_style(None), &[], &urls);
+        assert_eq!(text.as_ref(), "a Note then https://example.com/x");
+        let display_start = text.find("https://").expect("url in display text");
+        for (.., run) in runs_in(&runs, display_start, text.len()) {
+            assert_eq!(run.color, options.link);
+            assert!(run.underline.is_some());
+        }
+    }
+
+    #[test]
+    fn table_cell_runs_split_misspellings_into_wavy_runs() {
+        let doc = InlineDoc::parse("teh quikc brownn foxx");
+        let options = options();
+        let spell = [0..3, 4..9];
+        let (text, runs) =
+            table_cell_runs(&doc, &options, options.text_1, FontWeight::NORMAL, &spell);
+        assert_eq!(text.as_ref(), "teh quikc brownn foxx");
+        assert_eq!(
+            wavy_runs(&runs)
+                .iter()
+                .map(|(start, end, _)| (*start, *end))
+                .collect::<Vec<_>>(),
+            vec![(0, 3), (4, 9)],
+            "the squiggle covers the misspelled word, not the cell run"
+        );
+        assert!(
+            wavy_runs(&runs)
+                .iter()
+                .all(|(.., color)| *color == options.danger)
+        );
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+    }
+
+    #[test]
+    fn table_cell_runs_keep_their_own_underlines_over_the_squiggle() {
+        // `<u>` in a cell keeps its solid underline; a link in a cell keeps its solid link underline.
+        let doc = InlineDoc::parse("<u>teh</u> <a href=\"https://x.y\">quikc</a>");
+        let options = options();
+        let spell = [0..3, 4..9];
+        let (_, runs) = table_cell_runs(&doc, &options, options.text_1, FontWeight::NORMAL, &spell);
+        let mut offset = 0usize;
+        let mut underlines = Vec::new();
+        for run in &runs {
+            underlines.push((offset, run.underline.clone()));
+            offset += run.len;
+        }
+        let first = underlines[0]
+            .1
+            .clone()
+            .expect("the <u> word has an underline");
+        assert!(!first.wavy, "the mark's own underline wins");
+        let link = underlines
+            .iter()
+            .find(|(start, _)| *start == 4)
+            .and_then(|(_, underline)| underline.clone())
+            .expect("the link word has an underline");
+        assert!(!link.wavy, "the link keeps its solid underline");
+    }
+
+    #[test]
+    fn table_cells_do_not_decorate_bare_urls() {
+        // The original runs `decorateUrls` on a block's own html; a table cell's html lives outside
+        // it, so a URL in a cell stays plain cell ink (its own `<a>` links are still styled).
+        let doc = InlineDoc::parse("see https://example.com now");
+        let options = options();
+        let (_, runs) = table_cell_runs(&doc, &options, options.text_1, FontWeight::NORMAL, &[]);
+        assert!(
+            runs.iter().all(|run| run.color != options.link),
+            "a cell URL is not painted in the link ink"
+        );
+    }
+
+    #[test]
+    fn table_cell_spell_is_gated_by_the_check_spelling_preference() {
+        let doc = InlineDoc::parse("teh quikc");
+        let mut options = options();
+        options.check_spelling = false;
+        assert!(
+            table_cell_spell(&doc, &options).is_empty(),
+            "spelling off: the cell never asks the checker"
+        );
+        options.check_spelling = true;
+        let ranges = table_cell_spell(&doc, &options);
+        // The system checker is macOS's NSSpellChecker; the plain `teh quikc` pair is what the
+        // pass-6 spellchecker tests already rely on.
+        #[cfg(target_os = "macos")]
+        assert!(!ranges.is_empty(), "NSSpellChecker should flag a cell typo");
+        #[cfg(not(target_os = "macos"))]
+        assert!(ranges.is_empty());
+        // The cell's key must distinguish a clean cell from an underlined one, like the block keys.
+        let clean = Rc::new(Vec::new());
+        assert_eq!(spell_signature(&clean), 0);
+        #[cfg(target_os = "macos")]
+        assert_ne!(spell_signature(&ranges), 0);
     }
 }

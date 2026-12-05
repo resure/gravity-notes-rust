@@ -53,7 +53,7 @@ Verification workflow:
 | Optional editor toolbar | yes | yes | marks, undo/redo, block-type picker and ⌘K links run real editor commands; the style/colour dropdowns still point at the gutter menu |
 | Note icons (experimental) + emoji | yes | yes | tile/emoji/glyph in list + title |
 | Software updater | yes (Tauri signed in-place install) | partial: manifest check + Update dialog; Download opens the release page | in-place signed-bundle swap needs the release keys; documented deviation |
-| Spell checking (browser-provided) | yes (WKWebView contenteditable) | yes | NSSpellChecker ranges painted as wavy `--danger` underlines in the block editor, gated by Settings › Check spelling |
+| Spell checking (browser-provided) | yes (WKWebView contenteditable) | yes | NSSpellChecker ranges painted as wavy `--danger` underlines in the block editor's prose blocks and table cells, gated by Settings › Check spelling |
 | Keyboard shortcuts (47-row table) | yes | yes | table ported; app-level chords bound with a real macOS menu bar (Edit/View/Window), list/search scoping, ⌘' transient list peek, F2 inline rename |
 | Narrow (≤700px) single-pane push layout, mobile top bar with Back, folder drawer | yes | yes | `MobilePane` + narrow branches; rail drawer over the list with scrim; ⋯ opens the note actions in the editor pane; verified at 560×700. The original's swipe-back listens to TouchEvents, which don't exist on macOS desktop — the Back button and Escape cover the same flow |
 | Multiple windows (per-note "Open in New Window", workspace windows) | yes | yes (note-row menu + workspace windows; cascade placement) | verified: second window opens the requested note in its own view |
@@ -69,6 +69,7 @@ Verification workflow:
 | Tables (GFM, alignment, widths/pad round-trip) | yes | yes | cell caret editing, Tab/Shift-Tab/Enter navigation, insert row/column, hover toolbar; no multi-cell selection/resize |
 | Images: `Attachments/` display, paste/drop/pick, click-to-zoom lightbox | yes | yes (paste-from-clipboard and Finder-drop paths code-verified, not CLI-capturable) | `ui::images` + `ui::lightbox`; editor paints real pixels, hover controls for expand/alt/replace |
 | Wiki links `[[…]]` chips, `[[` suggestions, tip popup, follow, backlinks | yes | yes | chips hide brackets/alias while the caret is outside; ranked `[[` picker with create row; caret-in-link tip (Open / Change note / Edit text / Unlink) with a ranked note-search repoint flow; ⌘-click/⌘↵ and the tip's Open follow (creating missing notes); backlinks drawer |
+| Bare `http(s)://` URLs in prose | yes (`urlDecorate.ts`) | yes | link ink + underline; ⌘/Ctrl-click opens, a plain click stays a caret; style-only, so the Markdown on disk is untouched (`url.rs`); `<code>`, real links and wiki chips are opaque and a URL split by an inline mark is left alone, exactly like the original's HTML walk; `urlDecorate.test.ts`'s cases are mirrored in unit tests |
 | Callouts / cuts / toggles (YFM + Obsidian) | yes | rendered; kind pickers next | |
 | Code blocks + syntax highlighting + language picker + copy | yes | yes | hover pill with the original's 29-entry language picker (Plain text = no info string) and Copy with a "Copied" toast; hljs-style token colours for the common languages (hand-written tokenizer) |
 | Raw Markdown source mode (⌘⇧;) | CodeMirror | custom gpui editor 14/22.4 mono, IME/selection/undo/list continuation, Markdown syntax highlighting in the original's palette | native screenshots pending a locked session; unit tests cover tokenization |
@@ -94,8 +95,8 @@ Verification workflow:
   original's 100–120ms opacity transition; gpui has no CSS transitions. Scrollbars are the native
   overlay kind (none at rest), matching the original's static appearance.
 - Spell-check uses gpui's wavy underline in `--danger`; WKWebView's indicator is a red *dotted*
-  pattern and system red. Table cells and the source editor are not spell-checked (CodeMirror
-  wasn't either; table cells are a documented follow-up).
+  pattern and system red. Prose blocks and table cells are checked; the source editor is not
+  (the original's CodeMirror pane had no spelling either).
 - Update check is real (same manifest), but installing in place is not automated — the Download
   button opens the release page (in-place install needs the release signing keys).
 - CJK IME composition is implemented against EntityInputHandler and covered by simulated-call tests;
@@ -179,4 +180,5 @@ body/layout metrics match the measured CSS values.
 14 settings · 15 shortcuts · 16 attachments · 17–19 narrow layouts + rail drawer · 20 code toolbar ·
 21 language picker · 22 wiki tip · 23 image resize · 24 anchor editor · 25 link tip · 26 table paste ·
 27–28 drag and drop · 29 move-to dialog · 30 workspace switcher · 31 update sheet · 32–34 spellcheck
-on/off/dark · 35 live spellcheck toggle.
+on/off/dark · 35 live spellcheck toggle · 36–37 bare-URL decoration light/dark · 38–39 table-cell
+spell checking light/dark.

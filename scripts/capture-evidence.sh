@@ -40,6 +40,29 @@ export const answer: number = 42;
 
 Ths sentense has mispeled words.
 EOF
+# Pass-7 editor fixtures: bare-URL decoration and table-cell spell checking. Separate notes so a
+# capture never inherits the other surface's hover/focus state.
+cat > "$GN_DATA_DIR/demo-vault/Bare URL Decoration.md" <<'EOF'
+# Bare URL decoration
+
+Bare URLs are links without markup: see https://example.com/a. Then (at https://example.com) and
+https://en.wikipedia.org/wiki/Foo_(bar), ok. A bold one **https://example.com/bold** still links.
+
+Not decorated: `https://code.example/x` (code), [Design notes](https://example.com/design) (a real
+link) and [[https://wiki.example]] (a note link).
+
+Two in a row: https://a.example/x and https://b.example/y. A trailing slash https://c.example/ is
+still a URL; a bare scheme https:// plus text stays text.
+EOF
+cat > "$GN_DATA_DIR/demo-vault/Table Spellcheck.md" <<'EOF'
+# Table spell check
+
+| Word | Meaning |
+| --- | --- |
+| quikc | a misspelled word |
+| brownn | another misspelled word |
+| speling | one more misspelled word |
+EOF
 cargo build -q
 
 shoot() { # name, GN_DEBUG script, extra env (GN_BLOCK_DEBUG), width, height, wait
@@ -84,8 +107,16 @@ shoot 30-workspaces     "theme:light,dialog:workspaces,workspaces:demo" "" 1100 
 shoot 31-update         "theme:light,updatestate:available,dialog:update" "" 1000 760 5200
 # Spell-check underlines on a scratch note.
 shoot 32-spellcheck     "theme:light,spellcheck,openid:Evidence Note.md" "" 1100 900 5000
-shoot 33-spellcheck-dark "theme:dark,spellcheck,openid:Evidence Note.md" "" 1100 900 5000
-shoot 34-spellcheck-off "theme:light,openid:Evidence Note.md" "" 1100 900 5000
+shoot 33-spellcheck-dark "theme:dark,openid:Evidence Note.md" "" 1100 900 5000
+shoot 34-spellcheck-off "theme:light,spellcheck,spellcheck,openid:Evidence Note.md" "" 1100 900 5000
+# Pass-7 editor leftovers: bare-URL decoration and table-cell spell checking.
+# 38 toggles the preference on (it is off at this point in the sequence); 39 inherits it. The extra
+# `spellcheck` command delays the `openid` by one script step, so these two wait a little longer for
+# the note to open before the capture (5000 was racy on a cold data load).
+shoot 36-url-decoration "theme:light,openid:Bare URL Decoration.md" "urls" 1100 900 5000
+shoot 37-url-decoration-dark "theme:dark,openid:Bare URL Decoration.md" "urls" 1100 900 5000
+shoot 38-table-spellcheck "theme:light,spellcheck,openid:Table Spellcheck.md" "cellspell" 1100 900 6000
+shoot 39-table-spellcheck-dark "theme:dark,openid:Table Spellcheck.md" "cellspell" 1100 900 6000
 shoot 17-narrow-list    "theme:light,mobile:list"        ""  560 700 5000
 shoot 18-narrow-editor  "theme:light,mobile:editor"      ""  560 700 5000
 shoot 19-narrow-drawer  "theme:light,mobile:list,drawer" ""  560 700 5000

@@ -40,8 +40,10 @@
 //! * A language change while the app is running can leave stale cache entries until the block's
 //!   text changes (the language tag is part of the cache key, but a text already checked in the old
 //!   language is not re-checked without an edit).
-//! * Table cells are not checked yet (the cell editor has its own shaping path; prose blocks are
-//!   the parity surface that was asked for).
+//! * The source/plain-text editor is not checked (the original's CodeMirror pane had no spelling
+//!   either): only the block editor asks this module. Table cells are checked — their
+//!   `contenteditable` inherited the pane's `spellCheck` in the original too — through the same
+//!   run builder, cache and preference gate as prose blocks.
 //! * `NSSpellChecker` results depend on the user's dictionaries and "detect language
 //!   automatically" preference; there is no per-note language override in the original either.
 

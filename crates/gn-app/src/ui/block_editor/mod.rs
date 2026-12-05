@@ -123,8 +123,10 @@
 //! can be verified on disk), `anchormenu[:save]` (the first heading's `{#id}` editor; `:save` types
 //! `intro` and commits), `calloutpicker[:kind]` (the first callout's kind picker; a kind name
 //! applies it), `tablepaste[:row-column]` (a three-column TSV pasted into the first table) and
-//! `linktip` (the first ordinary link's tip). Pair it with
-//! `GN_DEBUG="theme:light,openid:<note id>"` to open the note first.
+//! `linktip` (the first ordinary link's tip). Pass 7 adds `urls` (caret against the document's
+//! first bare `http(s)://` URL, painted in the link ink) and `cellspell` (caret in the first
+//! table's first non-empty cell; with `GN_DEBUG="spellcheck"` its underlines show inside the cell).
+//! Pair it with `GN_DEBUG="theme:light,openid:<note id>"` to open the note first.
 //!
 //! PASS 6 adds native spell checking (Settings › Editor › "Check spelling", off by default exactly
 //! like the original). The browser used to provide it for free — `EditorPane.tsx` put `spellCheck`
@@ -137,9 +139,23 @@
 //! that already carry a decoration keep it (marks, links and broken chips never stack a squiggle),
 //! `[[wiki links]]` are excluded like the original's atomic chips, and the shaped-run cache key
 //! includes the spell signature, so toggling the preference re-shapes the visible blocks at once.
-//! Not ported: table cells (the browser underlined them too, but the cell shaping path is
-//! separate), the Ignore/Learn context-menu actions, and the source/plain-text editor's inherited
+//! Table cells are checked through the same run builder (the browser underlined them too, since
+//! their `contenteditable` inherited the pane's `spellCheck`), with the same preference gate, cache
+//! and shape-key fingerprint; the table path is separate only in that it shapes cells, not blocks.
+//! Not ported: the Ignore/Learn context-menu actions and the source/plain-text editor's inherited
 //! `spellcheck` (a separate surface).
+//!
+//! PASS 7 (the last editor parity details):
+//!
+//! * **bare URLs** — a plain `http(s)://…` URL in prose is painted in the link ink with a link's
+//!   underline, and ⌘/Ctrl-click opens it (`url.rs`). The decoration is style-only: the run is cut
+//!   for the paint pass and the document — so the Markdown on disk — is untouched. The scan is
+//!   `urlDecorate.ts`'s exactly (explicit schemes, JS `\b`, the trailing-punctuation/bracket
+//!   trimming rules, "something after `//`", opaque `<code>`/`<a>`/wiki chips, and the one-run-at-a-
+//!   time walk that a tag boundary inside a URL blocks); a plain click stays an edit gesture and,
+//!   unlike a real link, a bare URL has no tip row — it only opens.
+//! * **table-cell spell checking** — see PASS 6: the same wavy `--danger` underlines now land inside
+//!   table cells, and the cell shape key carries the same spell fingerprint the block keys do.
 //!
 //! Deferred still: rich-HTML multiline paste and composition *inside* table cells sharing the
 //! block-level undo coalescing exactly. The code toolbar has no Tab route (the original's toolbar
@@ -163,6 +179,7 @@ pub mod render;
 pub mod styles;
 pub mod table;
 pub mod tip;
+pub mod url;
 pub mod wiki;
 
 use std::cell::RefCell;
@@ -2387,7 +2404,10 @@ impl BlockEditor {
     /// `image[:alt]` (hover the first image block, or open its alt field),
     /// `imageinsert` (insert the first image block's reference below the caret's block),
     /// `table[:row-column]` (caret in a cell of the first table),
-    /// `linkeditor` (wrap a word of the first text block in a link and open the ⌘K card).
+    /// `linkeditor` (wrap a word of the first text block in a link and open the ⌘K card),
+    /// `urls` (caret against the first bare `http(s)://` URL, whose run is painted in the link ink)
+    /// and `cellspell` (caret in the first table's first non-empty cell; with
+    /// `GN_DEBUG="spellcheck"` its underlines are visible in the cell).
     /// The normal UI paths remain the only way a user reaches these.
     #[cfg(debug_assertions)]
     fn apply_debug_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2627,6 +2647,82 @@ impl BlockEditor {
                 });
                 self.document.apply_link("https://example.com");
                 self.open_link_editor(window, cx);
+            }
+            "urls" => {
+                // Caret against the first bare `http(s)://` URL in the document: a screenshot then
+                // shows the link ink and the plain caret (there is no markup and so no tip under it).
+                let mut found = None;
+                for index in 0..self.document.block_count() {
+                    let (_, urls) = self.block_bare_urls(index);
+                    if let Some(range) = urls.first() {
+                        found = Some((index, range.start));
+                        break;
+                    }
+                }
+                let Some((index, offset)) = found else {
+                    return;
+                };
+                self.document.set_cursor(Cursor::new(index, offset), false);
+            }
+            "cellspell" => {
+                // Focus a table cell: the capture shows the spell-check squiggles inside the cell
+                // together with the cell caret, whose geometry must not change (pass-6 parity).
+                let found = self
+                    .document
+                    .blocks()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, block)| {
+                        (block.block_type == BlockType::Table).then_some(index)
+                    });
+                let Some(index) = found else {
+                    return;
+                };
+                let cells: Vec<(usize, usize, String)> = self
+                    .document
+                    .table_data(index)
+                    .map(|table| {
+                        table
+                            .cells
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(row, row_cells)| {
+                                row_cells.iter().enumerate().map(move |(column, cell)| {
+                                    (
+                                        row,
+                                        column,
+                                        crate::ui::inline::InlineDoc::parse(cell).text(),
+                                    )
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                // Prefer a cell the system checker actually flags; spelling off (or a clean table)
+                // falls back to the first non-empty one.
+                let mut fallback = None;
+                let mut pos = None;
+                for (row, column, text) in &cells {
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    let cell = CellPos {
+                        row: *row,
+                        column: *column,
+                    };
+                    if fallback.is_none() {
+                        fallback = Some(cell);
+                    }
+                    if self.options.check_spelling
+                        && !crate::ui::spellcheck::misspelled_ranges(text).is_empty()
+                    {
+                        pos = Some(cell);
+                        break;
+                    }
+                }
+                let pos = pos.or(fallback).unwrap_or(CellPos { row: 0, column: 0 });
+                self.begin_table_edit(index, pos, 0, cx);
+                self.hover_table = self.document.block(index).map(|block| block.id.clone());
             }
             // The harness cannot inject synthetic keystrokes into an unattended macOS session, so
             // these replay the *real* platform text-input calls (`insertText`/`setMarkedText`, i.e.
@@ -3740,7 +3836,9 @@ impl BlockEditor {
         }
         // A ⌘/Ctrl-click on an ordinary `[text](url)` opens it in the browser — the same mod-click
         // contract as a wiki chip (the original's `openHref`). A plain click just places the caret,
-        // which is what lets the link tip open under it.
+        // which is what lets the link tip open under it. A bare `http(s)://` URL opens the same way
+        // (the original's `.url-link` branch in `onRootClick`); its own text is the href, and a plain
+        // click stays an edit gesture because there is no markup — and so no tip — under it.
         if event.click_count == 1
             && !event.modifiers.shift
             && (event.modifiers.platform || event.modifiers.control)
@@ -3752,6 +3850,12 @@ impl BlockEditor {
                     cx.notify();
                     return;
                 }
+            }
+            if let Some(href) = self.bare_url_at(cursor.block, cursor.offset) {
+                self.document.set_cursor(cursor, false);
+                cx.open_url(&href);
+                cx.notify();
+                return;
             }
         }
         // A click on a `[[wiki link]]` chip: ⌘/Ctrl-click follows it, a plain click lands the caret
@@ -4261,6 +4365,41 @@ impl BlockEditor {
         }
         let doc = self.document.inline_doc(block);
         link::link_at(&doc, offset)
+    }
+
+    /// A block's plain text and the bare `http(s)://` URLs the painter inks like links in it.
+    ///
+    /// The ranges come from the same scan `layout` runs (`url::doc_urls`, with the block's
+    /// `[[wiki links]]` opaque), so what looks like a link is exactly what a ⌘-click opens. Code
+    /// blocks are excluded exactly like the painter excludes them — the original skips a fence for
+    /// `decorateUrls`, so a URL there is code and does not open.
+    fn block_bare_urls(&mut self, block: usize) -> (String, Vec<std::ops::Range<usize>>) {
+        let decorates = self
+            .document
+            .block(block)
+            .is_some_and(|block| url::block_type_decorates(block.block_type));
+        if !decorates {
+            return (String::new(), Vec::new());
+        }
+        let doc = self.document.inline_doc(block);
+        let text = doc.text();
+        let wiki: Vec<std::ops::Range<usize>> = decorate::wiki_spans(&text)
+            .iter()
+            .map(|span| span.range.clone())
+            .collect();
+        (text.clone(), url::doc_urls(&doc, &wiki))
+    }
+
+    /// The bare `http(s)://` URL containing `offset` in `block`, if any: what ⌘-click opens.
+    ///
+    /// The edges are inclusive like [`link::link_at`]: a click on the first or last URL character
+    /// resolves to a caret offset inside the span, and the original's `closest('.url-link')` counts a
+    /// click on the wrapper's edge as the link too.
+    fn bare_url_at(&mut self, block: usize, offset: usize) -> Option<String> {
+        let (text, urls) = self.block_bare_urls(block);
+        url::url_at(&urls, offset)
+            .filter(|range| range.end <= text.len())
+            .map(|range| text[range].to_string())
     }
 
     /// Click-to-zoom: open the shared lightbox on an image block's attachment.
@@ -7430,7 +7569,7 @@ mod tests {
             selection: None,
             marked: Some((6, 15)),
         };
-        let (text, runs) = layout::inline_runs(&doc, &options, &style, &[]);
+        let (text, runs) = layout::inline_runs(&doc, &options, &style, &[], &[]);
         assert_eq!(text.as_ref(), "plain にほん");
         assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
         let underlined: Vec<(usize, usize)> = {
