@@ -21,6 +21,36 @@ pub fn is_caption(alt: &str, src: &str) -> bool {
     alt != name && alt != stem
 }
 
+/// The smallest width a resize drag allows (`AttachmentImage.tsx`'s `MIN_WIDTH`).
+pub const MIN_WIDTH: f32 = 48.0;
+
+/// The live width during a resize drag — `AttachmentImage.onResizeDown`'s `onMove`, verbatim:
+/// travel below the shared [`gn_core::block_model::DRAG_SLOP`] is a click and returns `None`; past
+/// it the width follows the pointer 1:1, clamped to `[MIN_WIDTH, column]` and only then rounded.
+///
+/// The final `Math.round` is applied last (as the original's is), so a drag left of the minimum
+/// reports exactly the minimum rather than a rounded-then-clamped value.
+pub fn resize_width(start_width: f32, delta_x: f32, column_width: f32) -> Option<f32> {
+    if delta_x.abs() < gn_core::block_model::DRAG_SLOP {
+        return None;
+    }
+    Some(resize_width_1to1(start_width, delta_x, column_width))
+}
+
+/// The width once the gesture is known to be a drag: 1:1 with the pointer, clamped to the column
+/// (never below [`MIN_WIDTH`]) and rounded. Called for every subsequent move too, where the mouse
+/// may pass back through the slop.
+pub fn resize_width_1to1(start_width: f32, delta_x: f32, column_width: f32) -> f32 {
+    let max = column_width.max(MIN_WIDTH);
+    (start_width + delta_x).max(MIN_WIDTH).min(max).round()
+}
+
+/// The value a finished gesture writes into the block's `ImageData.width`: the committed pixel
+/// width, rounded (`Math.round(getBoundingClientRect().width)`).
+pub fn committed_width(width: f32) -> f64 {
+    width.round().max(MIN_WIDTH) as f64
+}
+
 /// The caption a rendered image shows (the original's `isCaption(alt, src) ? alt : null`).
 pub fn caption_for(image: &ImageData) -> Option<String> {
     let alt = image.alt.as_deref().unwrap_or("");
@@ -165,5 +195,36 @@ mod tests {
             "My Photo.png"
         );
         assert_eq!(attachment_name(Path::new("/")), "image");
+    }
+
+    // ----- drag-resize maths (`AttachmentImage.onResizeDown`) -------------------------------
+
+    #[test]
+    fn a_press_below_the_slop_is_a_click_not_a_resize() {
+        // The original's DRAG_SLOP: travel under it must not write the image's width into the note.
+        assert_eq!(resize_width(300.0, 0.0, 700.0), None);
+        assert_eq!(resize_width(300.0, 3.9, 700.0), None);
+        assert_eq!(resize_width(300.0, -3.9, 700.0), None);
+        // At the slop the drag starts.
+        assert_eq!(resize_width(300.0, 4.0, 700.0), Some(304.0));
+        assert_eq!(resize_width(300.0, -4.0, 700.0), Some(296.0));
+    }
+
+    #[test]
+    fn a_drag_follows_the_pointer_one_to_one() {
+        assert_eq!(resize_width(300.0, 25.6, 700.0), Some(326.0));
+        assert_eq!(resize_width(323.5, 9.0, 700.0), Some(333.0));
+        // The block's column caps the width, and the minimum floors it.
+        assert_eq!(resize_width(600.0, 500.0, 700.0), Some(700.0));
+        assert_eq!(resize_width(100.0, -500.0, 700.0), Some(MIN_WIDTH));
+        // A column narrower than the minimum still yields the minimum for a growing drag.
+        assert_eq!(resize_width(48.0, 40.0, 30.0), Some(48.0));
+    }
+
+    #[test]
+    fn the_committed_width_is_the_rendered_integer_width() {
+        assert_eq!(committed_width(326.4), 326.0);
+        assert_eq!(committed_width(326.5), 327.0);
+        assert_eq!(committed_width(10.0), f64::from(MIN_WIDTH));
     }
 }

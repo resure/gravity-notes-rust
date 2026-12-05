@@ -1384,6 +1384,44 @@ impl EditorDocument {
         self.coalesce = None;
     }
 
+    /// Set a heading's `{#id}` suffix (`None` clears it) — the anchor editor's save. The suffix is
+    /// stored verbatim, spelling included, because the Markdown writer gives it back unchanged.
+    /// Non-headings cannot carry one, so the call is refused for them.
+    pub fn set_block_heading_anchor(&mut self, index: usize, anchor: Option<String>) -> bool {
+        let Some(block) = self.blocks.get(index) else {
+            return false;
+        };
+        if block.block_type.heading_level().is_none() {
+            return false;
+        }
+        if block.heading_anchor == anchor {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        self.blocks[index].heading_anchor = anchor;
+        self.coalesce = None;
+        true
+    }
+
+    /// Set a callout's kind — the `warning` in `> [!warning]`, or an Obsidian/YFM container's word.
+    /// Only callouts carry one; the write emits the block's own callout spelling (Markdown `[!…]` or
+    /// the YFM `{% note … %}` header it was read from).
+    pub fn set_callout_kind(&mut self, index: usize, kind: Option<String>) -> bool {
+        let Some(block) = self.blocks.get(index) else {
+            return false;
+        };
+        if block.block_type != BlockType::Callout {
+            return false;
+        }
+        if block.callout_kind == kind {
+            return false;
+        }
+        self.record(EditKind::Structural);
+        self.blocks[index].callout_kind = kind;
+        self.coalesce = None;
+        true
+    }
+
     // ---------------------------------------------------------------------------------------
     // Block-menu / slash-menu operations (pass 2)
     // ---------------------------------------------------------------------------------------
@@ -2504,6 +2542,24 @@ impl EditorDocument {
         self.set_table_data(index, next, true)
     }
 
+    /// Fill a table from a pasted grid (`onTableCellPaste`): one structural undo step, whatever the
+    /// grid's size — a pasted spreadsheet is one edit to the user, not one per cell.
+    pub fn paste_table_grid(
+        &mut self,
+        index: usize,
+        start_row: usize,
+        start_column: usize,
+        matrix: &[Vec<String>],
+    ) -> bool {
+        let Some(table) = self.table_data(index).cloned() else {
+            return false;
+        };
+        let Some(next) = super::table::paste_grid(&table, start_row, start_column, matrix) else {
+            return false;
+        };
+        self.set_table_data(index, next, false)
+    }
+
     /// A typed character in a cell: parse → insert at the cell caret → serialise back.
     fn edit_table_cell_text(
         &mut self,
@@ -3542,7 +3598,7 @@ mod tests {
 
     #[test]
     fn indent_never_exceeds_the_depth_limit() {
-        let mut blocks: Vec<Block> = (0..=MAX_BLOCK_DEPTH_I32)
+        let blocks: Vec<Block> = (0..=MAX_BLOCK_DEPTH_I32)
             .map(|depth| {
                 let mut block = typed(BlockType::Bulleted, "item");
                 block.depth = Some(depth);
@@ -4213,5 +4269,184 @@ mod tests {
         assert_eq!(doc.block_count(), 1);
         doc.undo();
         assert_eq!(doc.block_count(), 2);
+    }
+
+    // ----- heading anchors (AnchorEditor) --------------------------------------------------
+
+    fn heading(level: BlockType, html: &str) -> Block {
+        let mut block = typed(level, html);
+        block.id = format!("h{}", block.id);
+        block
+    }
+
+    #[test]
+    fn a_heading_anchor_edit_is_one_undo_step_and_reaches_the_line() {
+        let mut doc = doc_from(vec![heading(BlockType::Heading2, "Plan")]);
+        assert!(doc.set_block_heading_anchor(0, Some(" {#plan}".to_string())));
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "## Plan {#plan}"
+        );
+        // The spelling the editor handed over rides through verbatim (multiple ids, odd spacing).
+        assert!(doc.set_block_heading_anchor(0, Some("  {#a}\t{#b}".to_string())));
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "## Plan  {#a}\t{#b}"
+        );
+        // Re-saving the identical suffix is a no-op (no stray undo entry).
+        assert!(!doc.set_block_heading_anchor(0, Some("  {#a}\t{#b}".to_string())));
+        doc.undo();
+        assert_eq!(doc.blocks()[0].heading_anchor.as_deref(), Some(" {#plan}"));
+        // Clearing writes the bare heading.
+        assert!(doc.set_block_heading_anchor(0, None));
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "## Plan"
+        );
+    }
+
+    #[test]
+    fn only_headings_can_carry_an_anchor() {
+        let mut doc = doc_from(vec![text("plain")]);
+        assert!(!doc.set_block_heading_anchor(0, Some(" {#nope}".to_string())));
+        assert_eq!(doc.blocks()[0].heading_anchor, None);
+    }
+
+    // ----- callout kinds (the callout picker) ---------------------------------------------
+
+    #[test]
+    fn a_callout_kind_edit_is_one_undo_step_and_reaches_the_marker() {
+        let mut callout = typed(BlockType::Callout, "Careful!");
+        callout.id = "callout1".to_string();
+        let mut doc = doc_from(vec![callout]);
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "> [!note] Careful!"
+        );
+        assert!(doc.set_callout_kind(0, Some("warning".to_string())));
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "> [!warning] Careful!"
+        );
+        // Re-picking the same kind is a no-op.
+        assert!(!doc.set_callout_kind(0, Some("warning".to_string())));
+        doc.undo();
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "> [!note] Careful!"
+        );
+        // Only callouts carry a kind.
+        let mut doc = doc_from(vec![text("plain")]);
+        assert!(!doc.set_callout_kind(0, Some("tip".to_string())));
+    }
+
+    #[test]
+    fn a_yfm_containers_kind_edit_rewrites_its_own_header() {
+        let blocks =
+            gn_core::markdown::markdown_to_blocks("{% note info %}\nSaved.\n{% endnote %}");
+        let mut doc = doc_from(blocks);
+        assert_eq!(doc.blocks()[0].block_type, BlockType::Callout);
+        assert!(doc.set_callout_kind(0, Some("warning".to_string())));
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "{% note warning %}\nSaved.\n{% endnote %}"
+        );
+    }
+
+    // ----- multi-cell paste ----------------------------------------------------------------
+
+    fn paste_doc() -> EditorDocument {
+        let mut table = new_block(BlockType::Table, "");
+        table.id = "paste".to_string();
+        table.table = Some(gn_core::block_model::TableData {
+            cells: vec![
+                vec!["a".to_string(), "b".to_string()],
+                vec!["c".to_string(), "d".to_string()],
+            ],
+            header_row: Some(false),
+            header_column: Some(false),
+            align: Some(vec![Some(gn_core::block_model::ColumnAlign::Center), None]),
+            widths: Some(vec![3, 4]),
+            pad: Some(1),
+        });
+        doc_from(vec![table])
+    }
+
+    // ----- image resize persistence (` =Wx` YFM suffix) ------------------------------------
+
+    #[test]
+    fn a_resized_image_writes_the_yfm_width_suffix_as_one_undo_step() {
+        let mut image = new_block(BlockType::Image, "");
+        image.id = "img1".to_string();
+        image.image = Some(gn_core::block_model::ImageData {
+            src: "Attachments/cat.png".to_string(),
+            alt: Some("cat".to_string()),
+            width: None,
+            height: None,
+        });
+        let mut doc = doc_from(vec![image]);
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "![cat](Attachments/cat.png)"
+        );
+        // The resize gesture commits the rounded width and clears the height (the ratio follows the
+        // width; a stale height would letterbox the picture on reload).
+        let current = doc.blocks()[0].image.clone().expect("image");
+        let next = gn_core::block_model::ImageData {
+            width: Some(600.0),
+            height: None,
+            ..current
+        };
+        assert!(doc.set_image(0, next));
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "![cat](Attachments/cat.png =600x)"
+        );
+        // One undo step returns the unsized image.
+        doc.undo();
+        assert_eq!(
+            gn_core::markdown::blocks_to_markdown(doc.blocks()),
+            "![cat](Attachments/cat.png)"
+        );
+        // Re-committing the width a second time is a fresh edit only if the caller asks for one —
+        // the gesture itself checks before calling, so a returned-to width writes nothing.
+    }
+
+    #[test]
+    fn a_pasted_grid_fills_the_table_as_one_undo_step() {
+        let mut doc = paste_doc();
+        let matrix = vec![
+            vec!["1".to_string(), "2".to_string(), "3".to_string()],
+            vec!["4".to_string()],
+        ];
+        assert!(doc.paste_table_grid(0, 1, 1, &matrix));
+        let cells = &doc.blocks()[0].table.as_ref().expect("table").cells;
+        assert_eq!(
+            cells,
+            &vec![
+                vec![
+                    "a".to_string(),
+                    "b".to_string(),
+                    "".to_string(),
+                    "".to_string()
+                ],
+                vec![
+                    "c".to_string(),
+                    "1".to_string(),
+                    "2".to_string(),
+                    "3".to_string()
+                ],
+                vec![
+                    "".to_string(),
+                    "4".to_string(),
+                    "".to_string(),
+                    "".to_string()
+                ],
+            ]
+        );
+        // All of it returns in one undo step.
+        doc.undo();
+        let cells = &doc.blocks()[0].table.as_ref().expect("table").cells;
+        assert_eq!(cells[1], vec!["c".to_string(), "d".to_string()]);
     }
 }

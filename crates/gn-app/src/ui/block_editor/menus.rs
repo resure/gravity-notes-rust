@@ -702,6 +702,8 @@ pub enum BlockMenuAction {
     Back,
     /// Convert the targets to this block kind.
     TurnInto(BlockType),
+    /// Open the `{#id}` editor for a heading (`BlockMenu.tsx`'s `anchor` row).
+    EditAnchor,
 }
 
 /// One row of a block-menu page: an item or a separator.
@@ -735,67 +737,88 @@ fn item_row(
 }
 
 /// The rows of one block-menu page (`BlockMenu.tsx`), with the current type/colour substituted into
-/// the two drill-down rows exactly as the original does.
+/// the two drill-down rows exactly as the original does. A heading gets the trailing anchor row.
 pub fn block_menu_rows(
     page: BlockMenuPage,
     current_type: BlockType,
     current_color: Option<BlockColor>,
+    // A heading's anchor suffix: `None` for a block that cannot carry one, `Some("")` for an
+    // unanchored heading, `Some(" {#id}")` for an anchored one.
+    heading_anchor: Option<&str>,
 ) -> Vec<BlockMenuRow> {
     match page {
-        BlockMenuPage::Main => vec![
-            item_row(
-                "Add block below",
-                None,
-                Some("PlusIcon"),
-                BlockMenuAction::AddBelow,
-                false,
-            ),
-            BlockMenuRow::Separator,
-            item_row(
-                "Move up",
-                Some("\u{2318}\u{2191}"),
-                None,
-                BlockMenuAction::MoveUp,
-                false,
-            ),
-            item_row(
-                "Move down",
-                Some("\u{2318}\u{2193}"),
-                None,
-                BlockMenuAction::MoveDown,
-                false,
-            ),
-            BlockMenuRow::Separator,
-            item_row(
-                "Duplicate",
-                Some("\u{2318}D"),
-                Some("DuplicateIcon"),
-                BlockMenuAction::Duplicate,
-                false,
-            ),
-            item_row(
-                "Delete",
-                Some("Del"),
-                Some("TrashIcon"),
-                BlockMenuAction::Delete,
-                false,
-            ),
-            BlockMenuRow::Separator,
-            item_row(
-                block_label(current_type),
-                None,
-                menu_item(current_type).map(|item| item.icon),
-                BlockMenuAction::OpenTurnInto,
-                false,
-            ),
-            item_row(
-                color_option(current_color).label,
-                None,
-                None,
-                BlockMenuAction::OpenColor,
-                false,
-            ),
-        ],
+        BlockMenuPage::Main => {
+            let mut rows = vec![
+                item_row(
+                    "Add block below",
+                    None,
+                    Some("PlusIcon"),
+                    BlockMenuAction::AddBelow,
+                    false,
+                ),
+                BlockMenuRow::Separator,
+                item_row(
+                    "Move up",
+                    Some("\u{2318}\u{2191}"),
+                    None,
+                    BlockMenuAction::MoveUp,
+                    false,
+                ),
+                item_row(
+                    "Move down",
+                    Some("\u{2318}\u{2193}"),
+                    None,
+                    BlockMenuAction::MoveDown,
+                    false,
+                ),
+                BlockMenuRow::Separator,
+                item_row(
+                    "Duplicate",
+                    Some("\u{2318}D"),
+                    Some("DuplicateIcon"),
+                    BlockMenuAction::Duplicate,
+                    false,
+                ),
+                item_row(
+                    "Delete",
+                    Some("Del"),
+                    Some("TrashIcon"),
+                    BlockMenuAction::Delete,
+                    false,
+                ),
+                BlockMenuRow::Separator,
+                item_row(
+                    block_label(current_type),
+                    None,
+                    menu_item(current_type).map(|item| item.icon),
+                    BlockMenuAction::OpenTurnInto,
+                    false,
+                ),
+                item_row(
+                    color_option(current_color).label,
+                    None,
+                    None,
+                    BlockMenuAction::OpenColor,
+                    false,
+                ),
+            ];
+            // `BlockMenu.tsx`'s `anchor` row, added last: "Add anchor" until the heading has one,
+            // then "Edit anchor".
+            if let Some(anchor) = heading_anchor {
+                rows.push(item_row(
+                    if anchor.is_empty() {
+                        "Add anchor"
+                    } else {
+                        "Edit anchor"
+                    },
+                    None,
+                    None,
+                    BlockMenuAction::EditAnchor,
+                    false,
+                ));
+            }
+            rows
+        }
         BlockMenuPage::Turn => {
             let mut rows = vec![
                 item_row(
@@ -873,10 +896,17 @@ pub fn block_menu_height(
     page: BlockMenuPage,
     current_type: BlockType,
     current_color: Option<BlockColor>,
+    heading_anchor: Option<&str>,
 ) -> f32 {
     match page {
-        BlockMenuPage::Main | BlockMenuPage::Turn => {
-            rows_height(&block_menu_rows(page, current_type, current_color))
+        BlockMenuPage::Main => rows_height(&block_menu_rows(
+            page,
+            current_type,
+            current_color,
+            heading_anchor,
+        )),
+        BlockMenuPage::Turn => {
+            rows_height(&block_menu_rows(page, current_type, current_color, None))
         }
         BlockMenuPage::Color => color_menu_height(),
     }
@@ -1309,11 +1339,13 @@ mod tests {
         assert_eq!(slash_menu_height(16), MENU_MAX_HEIGHT);
         // Turn into is taller than the cap, so the card scrolls at 320.
         assert_eq!(
-            block_menu_height(BlockMenuPage::Turn, BlockType::Text, None),
+            block_menu_height(BlockMenuPage::Turn, BlockType::Text, None, None),
             MENU_MAX_HEIGHT
         );
         // The main page fits.
-        assert!(block_menu_height(BlockMenuPage::Main, BlockType::Text, None) < MENU_MAX_HEIGHT);
+        assert!(
+            block_menu_height(BlockMenuPage::Main, BlockType::Text, None, None) < MENU_MAX_HEIGHT
+        );
         let grid = color_grid_height(10);
         assert_eq!(grid, 3.0 + 8.0 + 2.0 * 32.0 + 4.0);
     }
@@ -1324,6 +1356,7 @@ mod tests {
             BlockMenuPage::Main,
             BlockType::Heading2,
             Some(BlockColor::Blue),
+            None,
         );
         let items: Vec<(&str, &BlockMenuAction)> = rows
             .iter()
@@ -1350,7 +1383,7 @@ mod tests {
 
     #[test]
     fn block_menu_turn_page_lists_every_type_with_the_current_one_checked() {
-        let rows = block_menu_rows(BlockMenuPage::Turn, BlockType::Quote, None);
+        let rows = block_menu_rows(BlockMenuPage::Turn, BlockType::Quote, None, None);
         let items: Vec<(String, BlockMenuAction, bool)> = rows
             .iter()
             .filter_map(|row| match row {
@@ -1377,7 +1410,7 @@ mod tests {
 
     #[test]
     fn block_menu_arrow_navigation_skips_separators() {
-        let rows = block_menu_rows(BlockMenuPage::Main, BlockType::Text, None);
+        let rows = block_menu_rows(BlockMenuPage::Main, BlockType::Text, None, None);
         let mut index = 0;
         for _ in 0..7 {
             index = next_block_menu_row(&rows, index, 1);
@@ -1387,6 +1420,57 @@ mod tests {
         let back = next_block_menu_row(&rows, 0, -1);
         assert_eq!(back, rows.len() - 1);
         assert!(matches!(rows[back], BlockMenuRow::Item { .. }));
+    }
+
+    #[test]
+    fn a_heading_gets_the_anchor_row_and_other_blocks_do_not() {
+        // Unanchored heading: "Add anchor"; anchored: "Edit anchor"; both last on the main page.
+        let rows = block_menu_rows(BlockMenuPage::Main, BlockType::Heading2, None, Some(""));
+        let items: Vec<(&str, &BlockMenuAction)> = rows
+            .iter()
+            .filter_map(|row| match row {
+                BlockMenuRow::Item { label, action, .. } => Some((label.as_str(), action)),
+                BlockMenuRow::Separator => None,
+            })
+            .collect();
+        assert_eq!(items.len(), 8);
+        assert_eq!(items[7].0, "Add anchor");
+        assert_eq!(*items[7].1, BlockMenuAction::EditAnchor);
+
+        let rows = block_menu_rows(
+            BlockMenuPage::Main,
+            BlockType::Heading3,
+            None,
+            Some(" {#intro}"),
+        );
+        let anchor_row = rows
+            .iter()
+            .filter_map(|row| match row {
+                BlockMenuRow::Item { label, action, .. } => Some((label.as_str(), action)),
+                BlockMenuRow::Separator => None,
+            })
+            .last()
+            .expect("last row");
+        assert_eq!(anchor_row.0, "Edit anchor");
+        assert_eq!(*anchor_row.1, BlockMenuAction::EditAnchor);
+
+        // A paragraph gets no anchor row, and the row only exists on the main page.
+        let rows = block_menu_rows(BlockMenuPage::Main, BlockType::Text, None, None);
+        assert!(!rows.iter().any(|row| matches!(
+            row,
+            BlockMenuRow::Item {
+                action: BlockMenuAction::EditAnchor,
+                ..
+            }
+        )));
+        let rows = block_menu_rows(BlockMenuPage::Turn, BlockType::Heading2, None, Some(""));
+        assert!(!rows.iter().any(|row| matches!(
+            row,
+            BlockMenuRow::Item {
+                action: BlockMenuAction::EditAnchor,
+                ..
+            }
+        )));
     }
 
     #[test]

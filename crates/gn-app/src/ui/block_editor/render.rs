@@ -38,6 +38,10 @@ pub struct ChromeState<'a> {
     pub image_store: Option<Store>,
     /// The image block under the pointer (paints its hover ring).
     pub hovered_image: Option<usize>,
+    /// The callout whose icon button is under the pointer (paints its hover fill).
+    pub hovered_callout: Option<usize>,
+    /// The heading whose `{#id}` control is under the pointer (paints its hover fill).
+    pub hovered_anchor: Option<usize>,
     /// The table cell being edited: (block index, cell, caret offset in the cell's text).
     pub focused_cell: Option<(usize, CellPos, usize)>,
 }
@@ -53,6 +57,8 @@ impl Default for ChromeState<'_> {
             drop_target: None,
             image_store: None,
             hovered_image: None,
+            hovered_callout: None,
+            hovered_anchor: None,
             focused_cell: None,
         }
     }
@@ -413,6 +419,25 @@ fn paint_block_content(
         }
         BlockType::Divider => {}
         _ => {
+            // The callout icon is a button: `.callout-icon:hover { background: var(--n-hover);
+            // outline: none }`. The wash paints under the glyph.
+            if chrome.hovered_callout == Some(block.index) {
+                if let Some(rect) = layout.callout_icon_rect(block) {
+                    window.paint_quad(
+                        fill(translate_bounds(origin, rect), options.bg_hover)
+                            .corner_radii(px(4.0)),
+                    );
+                }
+            }
+            // Same for a heading's `{#id}` control (`.heading-anchor:hover`).
+            if chrome.hovered_anchor == Some(block.index) {
+                if let Some(rect) = layout.heading_anchor_rect(block) {
+                    window.paint_quad(
+                        fill(translate_bounds(origin, rect), options.bg_hover)
+                            .corner_radii(px(4.0)),
+                    );
+                }
+            }
             if block.block_type == BlockType::Todo {
                 // The box first, then the check glyph on top of it.
                 paint_todo_box(block, layout, options, origin, window);

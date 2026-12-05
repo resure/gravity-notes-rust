@@ -577,6 +577,9 @@ pub struct BlockLayout {
     pub top: Pixels,
     pub height: Pixels,
     pub style: BlockStyle,
+    /// The block's own text column: `content_width` minus its depth inset and the type's insets.
+    /// The image resize drag clamps to this.
+    pub text_width: Pixels,
     /// The editable text (None for divider/table/image).
     pub text: Option<Rc<ShapedBlock>>,
     /// Placeholder text shown when the block is empty (`placeholderFor` in `blockConfig.tsx`).
@@ -866,6 +869,82 @@ impl DocLayout {
             point(block.left(self), block.top + px(styles::IMAGE_MARGIN_Y)),
             size(image.width, image.height),
         ))
+    }
+
+    /// The image resize grip (`.image-resize`): a 10px-wide strip on the image's right edge,
+    /// running from 20% to 80% of its height, extending 3px past the frame.
+    pub fn image_resize_rect(&self, block: &BlockLayout) -> Option<Bounds<Pixels>> {
+        let image = self.image_rect(block)?;
+        let height = image.size.height * styles::IMAGE_RESIZE_HEIGHT;
+        Some(Bounds::new(
+            point(
+                image.right() - px(styles::IMAGE_RESIZE_WIDTH - styles::IMAGE_RESIZE_OFFSET),
+                image.top() + image.size.height * styles::IMAGE_RESIZE_TOP,
+            ),
+            size(px(styles::IMAGE_RESIZE_WIDTH), height),
+        ))
+    }
+
+    /// The image block whose resize grip is under `position` (element-local).
+    pub fn image_resize_at(&self, position: Point<Pixels>) -> Option<&BlockLayout> {
+        self.blocks.iter().find(|block| {
+            self.image_resize_rect(block)
+                .is_some_and(|rect| rect.contains(&position))
+        })
+    }
+
+    /// A heading's `{#id}` control (`.heading-anchor`): a text button right after the heading's
+    /// words, vertically centred on the first line, with 1px/5px padding around its glyph.
+    pub fn heading_anchor_rect(&self, block: &BlockLayout) -> Option<Bounds<Pixels>> {
+        if block.block_type.heading_level().is_none() {
+            return None;
+        }
+        let text = block.text.as_ref()?;
+        let anchor = block.caption.as_ref()?;
+        let origin = block.text_origin(self);
+        Some(Bounds::new(
+            point(
+                origin.x + text.width() + px(8.0) - px(5.0),
+                block.top
+                    + px((f32::from(block.style.line_height) - f32::from(anchor.height)) / 2.0)
+                    - px(1.0),
+            ),
+            size(anchor.width() + px(10.0), anchor.height + px(2.0)),
+        ))
+    }
+
+    /// The heading whose `{#id}` control is under `position`.
+    pub fn heading_anchor_at(&self, position: Point<Pixels>) -> Option<&BlockLayout> {
+        self.blocks.iter().find(|block| {
+            self.heading_anchor_rect(block)
+                .is_some_and(|rect| rect.contains(&position))
+        })
+    }
+
+    /// A callout's icon button (`.callout-icon`): the 20px glyph plus its 2px side padding, on the
+    /// 24px icon line.
+    pub fn callout_icon_rect(&self, block: &BlockLayout) -> Option<Bounds<Pixels>> {
+        if block.block_type != BlockType::Callout {
+            return None;
+        }
+        Some(Bounds::new(
+            point(
+                block.left(self) + px(styles::CALLOUT_PAD_LEFT),
+                block.top + px(styles::CALLOUT_PAD_Y),
+            ),
+            size(
+                px(styles::CALLOUT_ICON_SIZE + 4.0),
+                px(styles::CALLOUT_ICON_LINE),
+            ),
+        ))
+    }
+
+    /// The callout whose icon is under `position`.
+    pub fn callout_icon_at(&self, position: Point<Pixels>) -> Option<&BlockLayout> {
+        self.blocks.iter().find(|block| {
+            self.callout_icon_rect(block)
+                .is_some_and(|rect| rect.contains(&position))
+        })
     }
 
     /// The table grid rectangle of a table block (element-local), or `None`.
@@ -1172,6 +1251,7 @@ pub fn decorated_runs(
 }
 
 /// Lay the document out for an available width. Callers pass the width their parent gave them.
+#[allow(clippy::too_many_arguments)]
 pub fn layout_document(
     document: &mut EditorDocument,
     options: &BlockEditorOptions,
@@ -1181,6 +1261,9 @@ pub fn layout_document(
     wiki: &WikiLayout<'_>,
     window: &mut Window,
     cache: &mut ShapingCache,
+    // `(block index, live width)` while an image resize drag is in flight: the drag previews
+    // without touching the document, so the gesture commits as one undo step on release.
+    image_resize: Option<(usize, f32)>,
 ) -> Rc<DocLayout> {
     cache.begin();
     let gutter = px(options.gutter.max(0.0));
@@ -1254,6 +1337,7 @@ pub fn layout_document(
             top: cursor_y,
             height: px(0.0),
             style,
+            text_width,
             text: None,
             placeholder: None,
             marker: None,
@@ -1295,7 +1379,15 @@ pub fn layout_document(
                 content_height = px(styles::DIVIDER_HEIGHT);
             }
             BlockType::Image => {
-                let image = block.image.clone().unwrap_or_default();
+                let mut image = block.image.clone().unwrap_or_default();
+                // A live resize drag previews its width without writing the document: the gesture
+                // commits on release, so it is one undo step (`AttachmentImage.onResizeDown`).
+                if let Some((resize_index, resize_width)) = image_resize {
+                    if resize_index == layout.index {
+                        image.width = Some(f64::from(resize_width));
+                        image.height = None;
+                    }
+                }
                 let (box_width, box_height) =
                     image_box(&image, image_sizes.get(&image.src).copied(), text_width);
                 layout.image_data = Some(image.clone());
@@ -1472,12 +1564,13 @@ pub fn layout_document(
                 }
 
                 if let Some(anchor) = &layout.heading_anchor {
-                    let text = format!("#{anchor}");
+                    // `heading_anchor_label` already spells each id with its `#` (the original's
+                    // `anchors.map(id => '#' + id).join(' ')`); prefixing another one drew `##id`.
                     layout.caption = Some(shape_single_line(
                         cache,
                         window,
                         options,
-                        &text,
+                        anchor,
                         px(12.0),
                         px(17.0),
                         FontWeight::NORMAL,
@@ -1710,40 +1803,13 @@ pub fn placeholder_for(block: &Block, focused: bool, is_only_block: bool) -> Opt
 
 /// The emoji a callout kind draws (`callouts.ts`'s table; an unknown kind keeps the default icon).
 pub fn callout_icon(kind: Option<&str>) -> &'static str {
-    match kind.unwrap_or("note").to_ascii_lowercase().as_str() {
-        "note" | "abstract" | "summary" | "tldr" => "\u{1f4dd}",
-        "info" | "todo" => "\u{2139}\u{fe0f}",
-        "tip" | "hint" | "important" => "\u{1f4a1}",
-        "success" | "check" | "done" => "\u{2705}",
-        "question" | "help" | "faq" => "\u{2753}",
-        "warning" | "caution" | "attention" => "\u{26a0}\u{fe0f}",
-        "failure" | "fail" | "missing" => "\u{274c}",
-        "danger" | "error" => "\u{1f6d1}",
-        "bug" => "\u{1f41e}",
-        "example" => "\u{1f4cb}",
-        "quote" | "cite" => "\u{1f4ac}",
-        _ => "\u{1f4a1}",
-    }
+    super::callout::icon(kind)
 }
 
-/// The text a heading's anchor control shows: `{#intro}` becomes `#intro` (AnchorEditor's
-/// `anchorIds` strips the braces).
+/// The text a heading's anchor control shows: `{#intro}` becomes `#intro` (AnchorEditor.tsx's
+/// `anchorIds` strips the braces; see [`super::anchor::display_label`]).
 fn heading_anchor_label(anchor: &str) -> String {
-    let mut ids = Vec::new();
-    let mut rest = anchor;
-    while let Some(start) = rest.find("{#") {
-        let after = &rest[start + 2..];
-        let Some(end) = after.find('}') else {
-            break;
-        };
-        ids.push(format!("#{}", &after[..end]));
-        rest = &after[end + 1..];
-    }
-    if ids.is_empty() {
-        anchor.trim().to_string()
-    } else {
-        ids.join(" ")
-    }
+    super::anchor::display_label(Some(anchor))
 }
 
 fn note_color_of(color: gn_core::block_model::BlockColor) -> Option<NoteColor> {
@@ -1959,7 +2025,6 @@ fn layout_table(
 mod tests {
     use super::*;
     use crate::ui::images::ImageSize;
-    use crate::ui::syntax;
 
     fn options() -> BlockEditorOptions {
         BlockEditorOptions::default()

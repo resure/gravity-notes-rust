@@ -128,6 +128,108 @@ pub fn toggle_header_column(table: &TableData) -> TableData {
     next
 }
 
+// ---------------------------------------------------------------------------------------------
+// Multi-cell paste (`Editor.tsx`'s `onTableCellPaste`)
+// ---------------------------------------------------------------------------------------------
+
+/// Split clipboard text into the paste matrix `onTableCellPaste` builds.
+///
+/// CRs are dropped (a Windows/Excel clipboard), ONE trailing newline is treated as the copied
+/// range's row terminator rather than an empty row — the original's bug was writing a blank over the
+/// cell below the paste — and every remaining line splits on tabs. A tabless line is a one-cell row;
+/// the spill across the grid is [`paste_grid`]'s business.
+pub fn paste_matrix(text: &str) -> Vec<Vec<String>> {
+    let text = text.replace('\r', "");
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    text.split('\n')
+        .map(|line| line.split('\t').map(str::to_string).collect())
+        .collect()
+}
+
+/// Whether pasted text is the plain single-cell case: one line, no tab (the original's
+/// `!text.includes('\n') && !text.includes('\t')`, which types it into the cell instead of filling
+/// the grid).
+pub fn is_single_cell_paste(text: &str) -> bool {
+    !text.contains('\n') && !text.contains('\t')
+}
+
+/// A pasted cell's text as inline HTML — the original's `escapeHtml` over every clipboard cell, so
+/// a pasted `<b>` is literal text, not markup.
+pub fn escape_cell_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Grow a positional per-column list to `columns`, padding with `fill` (`pasteTableGrid`'s `grow`).
+fn grow<T: Clone>(list: Option<&Vec<T>>, columns: usize, fill: T) -> Option<Vec<T>> {
+    list.map(|list| {
+        (0..columns)
+            .map(|index| list.get(index).cloned().unwrap_or_else(|| fill.clone()))
+            .collect()
+    })
+}
+
+/// Fill the table from `matrix`, starting at `(start_row, start_column)` — `pasteTableGrid`, cell
+/// for cell. Rows and columns grow as needed; cells the paste does not cover keep their old value.
+///
+/// The column count starts from the table's FIRST row, not its widest (the original's
+/// `table.cells[0]?.length ?? 1`), so a ragged table keeps the paste's own shape instead of being
+/// normalised under the user.
+pub fn paste_grid(
+    table: &TableData,
+    start_row: usize,
+    start_column: usize,
+    matrix: &[Vec<String>],
+) -> Option<TableData> {
+    if matrix.is_empty() || !matrix.iter().any(|row| !row.is_empty()) {
+        return None;
+    }
+    let target_rows = table.cells.len().max(start_row + matrix.len());
+    let widest_paste = widest_row(matrix);
+    let first_row_columns = table.cells.first().map(Vec::len).unwrap_or(1);
+    let target_columns = first_row_columns.max(start_column + widest_paste);
+    let cells = (0..target_rows)
+        .map(|row_index| {
+            (0..target_columns)
+                .map(|column_index| {
+                    let pasted = row_index
+                        .checked_sub(start_row)
+                        .and_then(|row| matrix.get(row))
+                        .and_then(|line| {
+                            column_index
+                                .checked_sub(start_column)
+                                .and_then(|column| line.get(column))
+                        });
+                    match pasted {
+                        Some(value) => value.clone(),
+                        None => table
+                            .cells
+                            .get(row_index)
+                            .and_then(|row| row.get(column_index))
+                            .cloned()
+                            .unwrap_or_default(),
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    Some(TableData {
+        cells,
+        align: grow(table.align.as_ref(), target_columns, None),
+        widths: grow(table.widths.as_ref(), target_columns, 0),
+        ..table.clone()
+    })
+}
+
 /// The cell's inline HTML, or `""` for a cell that the ragged grid does not spell out.
 pub fn cell_html(table: &TableData, pos: CellPos) -> &str {
     table
@@ -262,5 +364,117 @@ mod tests {
         let next = with_cell_html(&table, CellPos { row: 1, column: 2 }, "x");
         assert_eq!(next.cells[1], vec!["d", "e", "x"]);
         assert_eq!(next.cells[0], vec!["a", "<b>b</b>", "c"]);
+    }
+
+    // ----- multi-cell paste (`onTableCellPaste`) -------------------------------------------
+
+    #[test]
+    fn paste_matrix_drops_crs_and_one_trailing_newline() {
+        assert_eq!(
+            paste_matrix("a\tb\nc\td\n"),
+            vec![vec!["a", "b"], vec!["c", "d"]]
+        );
+        assert_eq!(
+            paste_matrix("a\tb\r\nc\td\r\n"),
+            vec![vec!["a", "b"], vec!["c", "d"]]
+        );
+        // Two trailing newlines mean a real empty last row.
+        assert_eq!(paste_matrix("a\n\n"), vec![vec!["a"], vec![""]]);
+        // No tabs: one cell per line.
+        assert_eq!(paste_matrix("x\ny"), vec![vec!["x"], vec!["y"]]);
+        assert_eq!(paste_matrix("single"), vec![vec!["single"]]);
+    }
+
+    #[test]
+    fn a_single_line_without_tabs_is_typed_into_the_cell() {
+        assert!(is_single_cell_paste("hello"));
+        assert!(!is_single_cell_paste("hello\tworld"));
+        assert!(!is_single_cell_paste("hello\nworld"));
+        assert!(!is_single_cell_paste("a\tb"));
+    }
+
+    #[test]
+    fn pasted_cells_are_escaped_as_inline_html() {
+        assert_eq!(
+            escape_cell_text("a<b>&\"c\""),
+            "a&lt;b&gt;&amp;&quot;c&quot;"
+        );
+        assert_eq!(escape_cell_text("plain"), "plain");
+    }
+
+    #[test]
+    fn paste_grid_fills_from_the_cell_and_keeps_the_rest() {
+        let table = table();
+        let next = paste_grid(
+            &table,
+            1,
+            1,
+            &[vec!["X".into(), "Y".into()], vec!["Z".into()]],
+        )
+        .expect("a paste changes the table");
+        // Start row 1 + 2 pasted rows grows the table to 3; the 3 columns stay.
+        assert_eq!(next.cells.len(), 3);
+        assert_eq!(next.cells[0], vec!["a", "<b>b</b>", "c"]);
+        assert_eq!(next.cells[1], vec!["d", "X", "Y"]);
+        // The second pasted row is one column wide: `Z` lands under `X`, the rest blank.
+        assert_eq!(next.cells[2], vec!["", "Z", ""]);
+        // No column grew past the existing 3, so the positional metadata is unchanged.
+        assert_eq!(next.align, table.align);
+        assert_eq!(next.widths, table.widths);
+    }
+
+    #[test]
+    fn paste_grid_grows_rows_and_columns() {
+        let table = TableData {
+            cells: vec![vec!["a".into(), "b".into()]],
+            header_row: Some(true),
+            header_column: None,
+            align: Some(vec![Some(ColumnAlign::Center), None]),
+            widths: Some(vec![4, 5]),
+            pad: Some(1),
+        };
+        let next = paste_grid(&table, 0, 1, &[vec!["X".into(), "Y".into(), "Z".into()]])
+            .expect("a paste changes the table");
+        assert_eq!(next.cells, vec![vec!["a", "X", "Y", "Z"]]);
+        // Positional metadata grows to the new column count.
+        assert_eq!(
+            next.align,
+            Some(vec![Some(ColumnAlign::Center), None, None, None])
+        );
+        assert_eq!(next.widths, Some(vec![4, 5, 0, 0]));
+        assert_eq!(next.header_row, Some(true));
+        assert_eq!(next.pad, Some(1));
+
+        // Pasting below the last row grows rows, blank-filled on the way down.
+        let next = paste_grid(&next, 2, 0, &[vec!["below".into()]]).expect("grows rows");
+        assert_eq!(next.cells.len(), 3);
+        assert_eq!(next.cells[1], vec!["", "", "", ""]);
+        assert_eq!(next.cells[2], vec!["below", "", "", ""]);
+    }
+
+    #[test]
+    fn paste_grid_uses_the_first_rows_width_for_new_columns_like_the_original() {
+        // Ragged: the FIRST row is the column count (not the widest row).
+        let ragged = TableData {
+            cells: vec![vec!["a".into()], vec!["b".into(), "c".into(), "d".into()]],
+            header_row: None,
+            header_column: None,
+            align: None,
+            widths: None,
+            pad: None,
+        };
+        let next = paste_grid(&ragged, 0, 1, &[vec!["X".into()]]).expect("paste");
+        // max(first row 1, 1 + 1) = 2 columns, not 4.
+        assert_eq!(next.cells[0], vec!["a", "X"]);
+        assert_eq!(next.cells[1], vec!["b", "c"]);
+    }
+
+    #[test]
+    fn an_empty_paste_is_not_an_edit() {
+        let table = table();
+        assert!(paste_grid(&table, 0, 0, &[]).is_none());
+        // A matrix of empty rows is what an empty clipboard would split into; the caller filters
+        // it, but the pure function is defensive too.
+        assert!(paste_grid(&table, 0, 0, &[vec![]]).is_none());
     }
 }

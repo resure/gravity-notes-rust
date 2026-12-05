@@ -1,6 +1,7 @@
 //! The floating surfaces: the pass-2 slash menu, block actions menu and block-selection toolbar;
-//! the pass-3 `[[` note picker, image/table hover controls and the ⌘K link card; and the pass-4
-//! code-block language/Copy pill, language picker, wiki-link tip and Copy toast.
+//! the pass-3 `[[` note picker, image/table hover controls and the ⌘K link card; the pass-4
+//! code-block language/Copy pill, language picker, wiki-link tip and Copy toast; and the pass-5
+//! callout-kind picker, ordinary-link tip, heading-anchor editor and image resize grip.
 //!
 //! Like the app's other popups (`ui::menus`) these are **deferred** draws: a `deferred` child of the
 //! editor root, so the scroller cannot clip them and they paint above every block. Positions are
@@ -13,15 +14,17 @@
 //! `SelectionToolbar.tsx`'s 34px strip.
 
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Div, ElementId, Hsla, IntoElement, MouseButton, SharedString,
-    Stateful, TextRun, Window, div, prelude::*, px, rgb, rgba, white,
+    AnyElement, Bounds, ClickEvent, CursorStyle, Div, ElementId, Hsla, IntoElement, MouseButton,
+    SharedString, Stateful, TextRun, Window, div, point, prelude::*, px, rgb, rgba, size, white,
 };
 
+use super::callout;
 use super::code;
 use super::menus::{
     self, BlockMenuAction, BlockMenuPage, BlockMenuRow, ColorOption, MENU_WIDTH, MenuAnchor,
     TOOLBAR_HEIGHT,
 };
+use super::styles;
 use super::tip::{self, TipAnchor, TipContent};
 use super::{BlockEditor, BlockEditorOptions, TableAction, TipEditKind, TipEditState};
 use crate::icons::{Icon, icon};
@@ -36,6 +39,45 @@ const WIKI_MENU_WIDTH: f32 = 284.0;
 const LINK_CARD_WIDTH: f32 = 264.0;
 /// One image hover button (`.image-btn`): 24×24, 4px radius.
 const IMAGE_BTN: f32 = 24.0;
+/// `.anchor-editor input { width: 220px }` and the card's `padding: 4px 8px`.
+const ANCHOR_EDITOR_INPUT_WIDTH: f32 = 220.0;
+const ANCHOR_EDITOR_PAD_X: f32 = 8.0;
+/// The card's height: 4px padding + the 24px field row + 4px.
+const ANCHOR_EDITOR_HEIGHT: f32 = 32.0;
+/// `.link-tip-href { max-width: 240px }`; `.wiki-tip { padding: 4px }`.
+const URL_TIP_HREF_MAX: f32 = 240.0;
+const URL_TIP_HREF_PAD_X: f32 = 14.0;
+
+/// The callout picker's height: `.picker-menu { padding: 6px }` +
+/// `.picker-list { max-height: 260px }` of 32px rows (it has no filter row).
+fn callout_picker_height(rows: usize) -> f32 {
+    2.0 * code::PICKER_PADDING
+        + (rows as f32 * code::PICKER_ROW_HEIGHT).min(code::PICKER_LIST_MAX_HEIGHT)
+}
+
+/// The anchor editor's measured width: the `#` prefix plus the fixed 220px field, inside the
+/// card's 8px side padding.
+fn anchor_editor_width(window: &mut Window) -> f32 {
+    let family = SharedString::new_static(crate::theme::UI_FONT);
+    2.0 * ANCHOR_EDITOR_PAD_X
+        + ui_text_width(window, "#", 14.0, &family)
+        + ANCHOR_EDITOR_INPUT_WIDTH
+}
+
+/// The ordinary-link tip's measured width: the URL label (capped at `.link-tip-href`'s 240px) plus
+/// Open / Edit / Unlink and the wrapper's padding/gaps.
+fn url_tip_width(window: &mut Window, href: &str) -> f32 {
+    let family = SharedString::new_static(crate::theme::UI_FONT);
+    let label = ui_text_width(window, href, tip::TIP_FONT_SIZE, &family).min(URL_TIP_HREF_MAX)
+        + URL_TIP_HREF_PAD_X;
+    let buttons: f32 = ["Open", "Edit", "Unlink"]
+        .iter()
+        .map(|text| {
+            ui_text_width(window, text, tip::TIP_FONT_SIZE, &family) + 2.0 * tip::TIP_BUTTON_PAD_X
+        })
+        .sum();
+    2.0 * tip::TIP_PADDING + label + buttons + 3.0 * tip::TIP_ROW_GAP
+}
 /// The table hover toolbar's height (`TableBlock` `.table-toolbar button { height: 26px }` + padding).
 const TABLE_TOOLBAR_HEIGHT: f32 = 34.0;
 /// The table add strips (`-column` 16px wide, `-row` 16px tall).
@@ -55,6 +97,8 @@ impl BlockEditor {
         let mut anything = false;
         self.menu_rect_local = None;
         self.tip_rect_local = None;
+        self.url_tip_rect_local = None;
+        self.anchor_rect_local = None;
 
         if self.slash.is_some() {
             if let Some(card) = self.build_slash_menu(cx) {
@@ -80,7 +124,8 @@ impl BlockEditor {
             layer = layer.child(toolbar);
             anything = true;
         }
-        if self.hover_image.is_some() {
+        // The resize grip lives with the image's hover controls: the image frame reveals both.
+        if self.hover_image.is_some() || self.image_resize.is_some() {
             if let Some(controls) = self.build_image_controls(cx) {
                 layer = layer.child(controls);
                 anything = true;
@@ -104,6 +149,12 @@ impl BlockEditor {
                 anything = true;
             }
         }
+        if self.callout_picker.is_some() {
+            if let Some(card) = self.build_callout_picker(cx) {
+                layer = layer.child(card);
+                anything = true;
+            }
+        }
         if self.wiki_menu.is_some() {
             if let Some(card) = self.build_wiki_menu(cx) {
                 layer = layer.child(card);
@@ -119,6 +170,18 @@ impl BlockEditor {
         if self.link_tip.is_some() {
             if let Some(tip) = self.build_wiki_tip(window, cx) {
                 layer = layer.child(tip);
+                anything = true;
+            }
+        }
+        if self.url_tip.is_some() {
+            if let Some(tip) = self.build_url_tip(window, cx) {
+                layer = layer.child(tip);
+                anything = true;
+            }
+        }
+        if self.anchor_edit.is_some() {
+            if let Some(card) = self.build_anchor_editor(window) {
+                layer = layer.child(card);
                 anything = true;
             }
         }
@@ -409,7 +472,13 @@ impl BlockEditor {
     fn build_block_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.block_menu.clone()?;
         let (current_type, current_color) = self.block_menu_context();
-        let height = menus::block_menu_height(state.page, current_type, current_color);
+        let heading_anchor = self.block_menu_heading_anchor();
+        let height = menus::block_menu_height(
+            state.page,
+            current_type,
+            current_color,
+            heading_anchor.as_deref(),
+        );
         let viewport = self.doc_viewport();
         let (left, top) =
             menus::place_anchored_menu(state.anchor, (MENU_WIDTH, height), viewport, 32.0);
@@ -417,7 +486,12 @@ impl BlockEditor {
 
         match state.page {
             BlockMenuPage::Main | BlockMenuPage::Turn => {
-                let rows = menus::block_menu_rows(state.page, current_type, current_color);
+                let rows = menus::block_menu_rows(
+                    state.page,
+                    current_type,
+                    current_color,
+                    heading_anchor.as_deref(),
+                );
                 let mut inner = div().flex().flex_col();
                 let active_index = state.active.min(rows.len().saturating_sub(1));
                 for (index, row) in rows.iter().enumerate() {
@@ -433,7 +507,21 @@ impl BlockEditor {
                             checked,
                         } => {
                             let action = *action;
-                            let row_element = if matches!(action, BlockMenuAction::OpenColor) {
+                            let row_element = if matches!(action, BlockMenuAction::EditAnchor) {
+                                // The original's `anchor` row leads with a plain `#` span.
+                                self.row_with_leading(
+                                    ("block-menu-row", index),
+                                    div()
+                                        .text_color(self.options.text_3)
+                                        .text_size(px(13.0))
+                                        .child("#")
+                                        .into_any_element(),
+                                    label.clone(),
+                                    hint.clone().map(SharedString::from),
+                                    index == active_index,
+                                    *checked,
+                                )
+                            } else if matches!(action, BlockMenuAction::OpenColor) {
                                 // The drill-down row shows the colour's own swatch instead of an icon.
                                 let swatch = color_swatch_icon(
                                     &self.options,
@@ -463,8 +551,8 @@ impl BlockEditor {
                                 row_element = row_element.text_color(self.options.danger);
                             }
                             let row_element = row_element
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.run_block_menu_action(action, cx)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.run_block_menu_action(action, window, cx)
                                 }))
                                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                     if let Some(menu) = &mut this.block_menu {
@@ -491,9 +579,11 @@ impl BlockEditor {
                         false,
                         false,
                     )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.run_block_menu_action(BlockMenuAction::Back, cx)
-                    })),
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
+                            this.run_block_menu_action(BlockMenuAction::Back, window, cx)
+                        },
+                    )),
                 );
                 inner = inner.child(self.separator_row());
                 inner = inner.child(self.color_section(
@@ -1056,6 +1146,139 @@ impl BlockEditor {
     }
 
     // -------------------------------------------------------------------------------------
+    // Callout-kind picker (`PickerMenu.tsx` from `onPickCalloutKind`)
+    // -------------------------------------------------------------------------------------
+
+    fn build_callout_picker(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let picker = self.callout_picker.clone()?;
+        let layout = self.layout.clone()?;
+        let index = self.document.block_index(&picker.block_id)?;
+        if layout.block(index).is_none() {
+            return None;
+        }
+        // `current` in the original is `calloutKind ?? 'note'`: an unset kind reads as Note.
+        let current = self
+            .document
+            .block(index)
+            .and_then(|block| block.callout_kind.clone())
+            .unwrap_or_else(|| "note".to_string());
+        let items = self.callout_picker_items();
+        if items.is_empty() {
+            return None;
+        }
+        let height = callout_picker_height(items.len());
+        let viewport = self.doc_viewport();
+        let (left, top) = code::place_picker(
+            (picker.anchor.x, picker.anchor.top, picker.anchor.bottom),
+            (code::PICKER_WIDTH, height),
+            viewport,
+        );
+        let (layer_left, layer_top) = self.layer_point(left, top);
+        self.menu_rect_local = Some((
+            layer_left,
+            layer_top,
+            layer_left + code::PICKER_WIDTH,
+            layer_top + height,
+        ));
+
+        let line = self.options.line;
+        let hover_bg = self.options.bg_hover;
+        let text_1 = self.options.text_1;
+        let text_3 = self.options.text_3;
+        let current_index = callout::current_index(&items, Some(current.as_str()));
+        let active_index = picker.active.min(items.len().saturating_sub(1));
+        let mut list = div()
+            .id("callout-picker-list")
+            .flex()
+            .flex_col()
+            .max_h(px(code::PICKER_LIST_MAX_HEIGHT))
+            .overflow_y_scroll();
+        for (row_index, item) in items.iter().enumerate() {
+            let mut row = div()
+                .id(("callout-row", row_index))
+                .flex_none()
+                .h(px(code::PICKER_ROW_HEIGHT))
+                .px(px(10.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(11.0))
+                .rounded(px(7.0))
+                // `.gn-block-editor .menu-item { letter-spacing: -0.003em }`.
+                .letter_spacing(crate::theme::track(
+                    crate::theme::TRACK_CHROME,
+                    crate::theme::FS_MENU,
+                ))
+                .cursor_pointer()
+                .text_color(text_1)
+                .hover(move |this| this.bg(hover_bg));
+            if row_index == active_index {
+                row = row.bg(hover_bg);
+            }
+            row = row.child(
+                div()
+                    .flex_none()
+                    .w(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(14.0))
+                    .child(item.icon),
+            );
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(item.label),
+            );
+            if row_index == current_index {
+                row = row.child(div().flex_none().child(glyph("TickIcon", 16.0, text_3)));
+            }
+            row = row.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if let Some(picker) = &mut this.callout_picker {
+                    if picker.active != row_index {
+                        picker.active = row_index;
+                        cx.notify();
+                    }
+                }
+            }));
+            let value = item.value;
+            row = row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.apply_callout_kind(value, cx);
+                this.focus_handle.focus(window);
+            }));
+            list = list.child(row);
+        }
+
+        let card = div()
+            .id("callout-picker")
+            .absolute()
+            .left(px(layer_left))
+            .top(px(layer_top))
+            .w(px(code::PICKER_WIDTH))
+            .max_h(px(menus::MENU_MAX_HEIGHT))
+            .flex()
+            .flex_col()
+            .p(px(code::PICKER_PADDING))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(line)
+            .bg(self.options.bg_paper)
+            .shadow(self.options.shadow_3.clone())
+            .text_color(text_1)
+            .font_family(crate::theme::UI_FONT)
+            .text_size(px(13.0))
+            .line_height(px(17.0))
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        Some(card.child(list).into_any_element())
+    }
+
+    // -------------------------------------------------------------------------------------
     // Wiki-link tip (`WikiLinkTip.tsx` + Editor.tsx's tip render)
     // -------------------------------------------------------------------------------------
 
@@ -1246,6 +1469,151 @@ impl BlockEditor {
     }
 
     // -------------------------------------------------------------------------------------
+    // Ordinary `[text](url)` tip (the original's `anchorTip`) and the heading anchor editor
+    // -------------------------------------------------------------------------------------
+
+    /// The ordinary-link tip: the URL plus Open / Edit / Unlink, hanging under the link exactly as
+    /// the wiki tip hangs under its chip.
+    fn build_url_tip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tip = self.url_tip.clone()?;
+        let width = url_tip_width(window, &tip.href);
+        let height = tip::TIP_ACTIONS_HEIGHT;
+        let placement = tip::place_tip(
+            TipAnchor {
+                x: tip.x,
+                top: tip.top,
+                bottom: tip.bottom,
+            },
+            (width, height),
+            self.doc_viewport(),
+        );
+        let (layer_left, layer_top) = self.layer_point(placement.left, placement.top);
+        self.url_tip_rect_local = Some((
+            layer_left,
+            layer_top,
+            layer_left + width,
+            layer_top + placement.max_height,
+        ));
+        let mut card = div()
+            .id("url-tip")
+            .absolute()
+            .left(px(layer_left))
+            .top(px(layer_top))
+            .w(px(width))
+            .max_h(px(placement.max_height))
+            .flex()
+            .items_center()
+            .gap(px(tip::TIP_ROW_GAP))
+            .p(px(tip::TIP_PADDING))
+            .overflow_y_scroll()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(self.options.line)
+            .bg(self.options.bg_paper)
+            .shadow(self.options.shadow_3.clone())
+            .text_color(self.options.text_1)
+            .font_family(crate::theme::UI_FONT)
+            .text_size(px(tip::TIP_FONT_SIZE))
+            .line_height(px(tip::TIP_LINE_HEIGHT))
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        // `.link-tip-href`: the URL itself, capped and ellipsised (a full URL is a tooltip's job
+        // in the browser; here the row has to stay one line).
+        card = card.child(
+            div()
+                .flex_none()
+                .max_w(px(URL_TIP_HREF_MAX))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .px(px(8.0))
+                .py(px(tip::TIP_BUTTON_PAD_Y))
+                .text_color(self.options.text_2)
+                .child(SharedString::from(tip.href.clone())),
+        );
+        card = card.child(
+            tip_text_button("url-tip-open", "Open", false, &self.options).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.open_url_tip_link(cx);
+                },
+            )),
+        );
+        card = card.child(
+            tip_text_button("url-tip-edit", "Edit", false, &self.options).on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| {
+                    this.edit_url_tip_link(window, cx);
+                },
+            )),
+        );
+        card = card.child(
+            tip_text_button("url-tip-unlink", "Unlink", false, &self.options).on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.remove_url_tip_link(cx);
+                }),
+            ),
+        );
+        Some(card.into_any_element())
+    }
+
+    /// The heading anchor editor (`AnchorEditor.tsx`): a `#` prefix and a 220px field in the
+    /// original's small floating card. Enter saves (through `anchorSuffix`), Escape discards, a
+    /// click elsewhere saves.
+    fn build_anchor_editor(&mut self, window: &mut Window) -> Option<AnyElement> {
+        let state = self.anchor_edit.as_ref()?;
+        let input = state.input.clone();
+        let anchor = state.anchor;
+        let width = anchor_editor_width(window);
+        let placement = tip::place_tip(anchor, (width, ANCHOR_EDITOR_HEIGHT), self.doc_viewport());
+        let (layer_left, layer_top) = self.layer_point(placement.left, placement.top);
+        self.anchor_rect_local = Some((
+            layer_left,
+            layer_top,
+            layer_left + width,
+            layer_top + ANCHOR_EDITOR_HEIGHT,
+        ));
+        let hash_color = self.options.text_4;
+        let card = div()
+            .id("anchor-editor")
+            .absolute()
+            .left(px(layer_left))
+            .top(px(layer_top))
+            .w(px(width))
+            .h(px(ANCHOR_EDITOR_HEIGHT))
+            .flex()
+            .items_center()
+            .px(px(ANCHOR_EDITOR_PAD_X))
+            .py(px(4.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(self.options.line)
+            .bg(self.options.bg_paper)
+            .shadow(self.options.shadow_3.clone())
+            .text_color(self.options.text_1)
+            .font_family(crate::theme::UI_FONT)
+            .text_size(px(13.0))
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(hash_color)
+                    .text_size(px(14.0))
+                    .child("#"),
+            )
+            .child(
+                div()
+                    .w(px(ANCHOR_EDITOR_INPUT_WIDTH))
+                    .h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .child(input),
+            );
+        Some(card.into_any_element())
+    }
+
+    // -------------------------------------------------------------------------------------
     // Transient feedback toast (`.toast`; `onCopyCode`'s "Copied")
     // -------------------------------------------------------------------------------------
 
@@ -1348,7 +1716,32 @@ impl BlockEditor {
             };
             row = row.child(button);
         }
-        Some(row.into_any_element())
+        // The resize grip (`.image-resize`): a 10px strip on the right edge, 20% down, 60% tall,
+        // poking 3px past the frame. It is invisible until the frame is hovered — which is exactly
+        // when this layer is built — and the drag is tracked by the editor's own mouse handlers, so
+        // the strip only has to paint and give the pointer its shape.
+        let grip_left =
+            f32::from(image.right()) - (styles::IMAGE_RESIZE_WIDTH - styles::IMAGE_RESIZE_OFFSET);
+        let grip_top =
+            f32::from(image.top()) + f32::from(image.size.height) * styles::IMAGE_RESIZE_TOP;
+        let grip_height = f32::from(image.size.height) * styles::IMAGE_RESIZE_HEIGHT;
+        let (grip_left, grip_top) = self.layer_point(grip_left, grip_top);
+        let ink = self.options.text_1;
+        let mut controls = div().absolute().inset_0();
+        controls = controls.child(row);
+        controls = controls.child(
+            div()
+                .id("image-resize")
+                .absolute()
+                .left(px(grip_left))
+                .top(px(grip_top))
+                .w(px(styles::IMAGE_RESIZE_WIDTH))
+                .h(px(grip_height))
+                .rounded(px(styles::IMAGE_RESIZE_RADIUS))
+                .bg(gpui::hsla(ink.h, ink.s, ink.l, styles::IMAGE_RESIZE_ALPHA))
+                .cursor(CursorStyle::ResizeLeftRight),
+        );
+        Some(controls.into_any_element())
     }
 
     fn build_alt_field(&mut self) -> Option<AnyElement> {
@@ -1655,6 +2048,7 @@ impl BlockEditor {
     pub(super) fn run_block_menu_action(
         &mut self,
         action: BlockMenuAction,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let ids = self.block_menu_ids();
@@ -1694,7 +2088,49 @@ impl BlockEditor {
             BlockMenuAction::TurnInto(block_type) => {
                 self.turn_block_targets_into(&ids, block_type, cx);
             }
+            BlockMenuAction::EditAnchor => self.open_anchor_editor_for_action(window, cx),
         }
+    }
+
+    /// The block menu's "Add anchor…"/"Edit anchor…" row: open the `{#id}` editor anchored to the
+    /// heading's control (or to its words when the heading is not anchored yet), like
+    /// `BlockMenu.tsx`'s `querySelector('.heading-anchor, .content')` rect.
+    fn open_anchor_editor_for_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.block_menu_ids();
+        self.block_menu = None;
+        let Some(block_id) = ids.first().cloned() else {
+            cx.notify();
+            return;
+        };
+        let Some(index) = self.document.block_index(&block_id) else {
+            cx.notify();
+            return;
+        };
+        let Some(layout) = self.layout.clone() else {
+            cx.notify();
+            return;
+        };
+        let Some(block) = layout.block(index) else {
+            cx.notify();
+            return;
+        };
+        let rect = layout.heading_anchor_rect(block).or_else(|| {
+            let origin = block.text_origin(&layout);
+            Some(Bounds::new(
+                point(origin.x, block.top),
+                size(px(160.0), block.height),
+            ))
+        });
+        let Some(rect) = rect else {
+            cx.notify();
+            return;
+        };
+        let anchor = tip::TipAnchor {
+            x: f32::from(rect.left()),
+            top: f32::from(rect.top()),
+            bottom: f32::from(rect.bottom()),
+        };
+        self.open_anchor_editor(index, anchor, window, cx);
     }
 }
 

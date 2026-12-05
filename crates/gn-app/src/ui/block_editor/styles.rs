@@ -88,6 +88,16 @@ pub const CELL_MIN_WIDTH: f32 = 80.0;
 pub const TABLE_SHELL_PAD_BOTTOM: f32 = 20.0;
 /// `.image-wrap { margin: 4px 0 }`.
 pub const IMAGE_MARGIN_Y: f32 = 4.0;
+/// `.image-resize { top: 20%; right: -3px; width: 10px; height: 60%; border-radius: 4px }`.
+pub const IMAGE_RESIZE_WIDTH: f32 = 10.0;
+pub const IMAGE_RESIZE_TOP: f32 = 0.2;
+pub const IMAGE_RESIZE_HEIGHT: f32 = 0.6;
+/// `right: -3px` — how far the grip pokes out past the frame's right edge.
+pub const IMAGE_RESIZE_OFFSET: f32 = 3.0;
+/// `.image-resize { border-radius: 4px }`.
+pub const IMAGE_RESIZE_RADIUS: f32 = 4.0;
+/// `.image-resize { background: rgba(var(--n-ink), 0.35) }`.
+pub const IMAGE_RESIZE_ALPHA: f32 = 0.35;
 
 /// The optional block prefix column a block type draws before its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -67,6 +67,30 @@
 //!   against it (the original's atomic span) instead of following — following is ⌘-click / ⌘↵ or the
 //!   tip's Open, as in the original.
 //!
+//! PASS 5 (editor polish) closes the remaining editor surfaces:
+//!
+//! * **image drag-resize** — a hovered image reveals the original's right-edge `.image-resize` grip
+//!   (10px wide, 20% down, 60% tall, 3px past the frame, `ew-resize` cursor). Dragging it follows
+//!   the pointer 1:1 once it passes the shared 4px slop, clamped to `[48px, the block's column]`,
+//!   and the RELEASE commits one edit: the width in the block's `ImageData` (so the Markdown gains
+//!   its YFM ` =600x` suffix) with no height (the ratio follows the width). A press that never
+//!   passes the slop is a click: it writes nothing. The maths is [`image::resize_width`].
+//! * **heading anchors** — an anchored heading's `{#id}` control is a clickable, hover-washed
+//!   button, and the block menu gains the original's "Add anchor"/"Edit anchor" row for headings.
+//!   Both open the small floating `#` + field card: Enter saves, Escape discards, a click elsewhere
+//!   saves. [`anchor::anchor_suffix`] keeps `AnchorEditor.tsx`'s spelling rules — multiple ids,
+//!   `{#id}` formatting, an unchanged set returns the line's own spelling, empty clears the suffix.
+//! * **callout kind picker** — the callout's icon is a button; clicking it opens the `.picker-menu`
+//!   card (the language picker's chrome) listing `CALLOUT_ITEMS` ([`callout`]), with a tick on the
+//!   current kind and the original's smaller info/tip/warning/alert list for YFM containers.
+//! * **table multi-paste** — a cell paste containing tabs/newlines fills the table from that cell
+//!   ([`table::paste_matrix`] / [`table::paste_grid`]), growing rows and columns, escaped as inline
+//!   HTML, as one structural undo step; a single line is typed at the cell's caret.
+//! * **ordinary link tip** — a caret inside a `[text](url)` floats the original's `anchorTip` row
+//!   under the link: the URL plus Open / Edit / Unlink (Open hands an external URL to the browser,
+//!   Edit selects the link and opens the ⌘K card, Unlink strips the markup). ⌘/Ctrl-click opens the
+//!   link, like a wiki chip.
+//!
 //! ## Text input (IME)
 //!
 //! Printable input does **not** go through `on_key_down`: the platform input context owns every
@@ -93,15 +117,24 @@
 //! `codetoolbar` (hover the first code block), `langpicker[:query]` (open its language picker),
 //! `codecopy` (run Copy and keep the feedback toast up for the capture), `wikitip` (actions row for
 //! the first wiki link), `wikitip:edit`, `wikitip:change[:query]` (its two fields) and
-//! `wikitip:broken` (the first link whose target resolves to no note). Pair it with
+//! `wikitip:broken` (the first link whose target resolves to no note). Pass 5 adds
+//! `imageresize[:width]` (the image's live resize preview at `width` px, default 70% of its own
+//! width; `imageresize:<width>:commit` also releases the gesture so the ` =Wx` suffix and autosave
+//! can be verified on disk), `anchormenu[:save]` (the first heading's `{#id}` editor; `:save` types
+//! `intro` and commits), `calloutpicker[:kind]` (the first callout's kind picker; a kind name
+//! applies it), `tablepaste[:row-column]` (a three-column TSV pasted into the first table) and
+//! `linktip` (the first ordinary link's tip). Pair it with
 //! `GN_DEBUG="theme:light,openid:<note id>"` to open the note first.
 //!
-//! Deferred still: image drag-resize, rich-HTML multiline paste, and composition *inside* table
-//! cells sharing the block-level undo coalescing exactly. The code toolbar has no Tab route (the
-//! original's toolbar is pointer/focus chrome too; its `:focus-within` clause only keeps a
-//! clicked-in browser button visible), and the hover surfaces draw without the CSS opacity fade —
-//! the port's image/table hover controls have the same trade-off.
+//! Deferred still: rich-HTML multiline paste and composition *inside* table cells sharing the
+//! block-level undo coalescing exactly. The code toolbar has no Tab route (the original's toolbar
+//! is pointer/focus chrome too; its `:focus-within` clause only keeps a clicked-in browser button
+//! visible), the hover surfaces draw without the CSS opacity fade — the port's image/table hover
+//! controls have the same trade-off — and the resize drag clamps to the text column where the
+//! original's `parentElement.clientWidth` can read as the image's current width.
 
+pub mod anchor;
+pub mod callout;
 pub mod code;
 pub mod decorate;
 pub mod document;
@@ -815,6 +848,55 @@ enum TipEditKind {
     Note,
 }
 
+/// The floating `{#id}` field for a heading's anchor (`AnchorEditor.tsx`).
+struct AnchorEditState {
+    block_id: String,
+    /// The suffix the block had when the editor opened — `anchorSuffix`'s "unchanged spelling"
+    /// reference.
+    original: Option<String>,
+    /// The control's rectangle in document coordinates: the card hangs under its bottom edge.
+    anchor: tip::TipAnchor,
+    input: Entity<crate::widgets::text_input::TextInput>,
+}
+
+/// The callout-kind picker (`PickerMenu.tsx`, opened from the callout's icon).
+#[derive(Clone, Debug)]
+struct CalloutPickerState {
+    block_id: String,
+    /// The icon button that opened it, in document coordinates.
+    anchor: MenuAnchor,
+    /// The highlighted row.
+    active: usize,
+}
+
+/// An image resize gesture in flight (`AttachmentImage.onResizeDown`).
+#[derive(Clone, Debug)]
+struct ImageResizeState {
+    block_id: String,
+    /// Window x of the press; the drag is measured from here, not from the last move.
+    start_x: f32,
+    /// The image's laid-out width at the press.
+    start_width: f32,
+    /// The block's text column — the drag's upper clamp (`max` in the original).
+    column_width: f32,
+    /// The live width once the gesture has passed the shared slop; `None` while it is a click.
+    width: Option<f32>,
+}
+
+/// The ordinary `[text](url)` link the caret is in, and where its actions float — the original's
+/// `anchorTip`. A link is inline markup here, so this is the one way to see where it points.
+#[derive(Clone, Debug, PartialEq)]
+struct UrlTipState {
+    block_id: String,
+    /// The link text's byte range in the block's plain text.
+    range: std::ops::Range<usize>,
+    href: String,
+    /// The link's first line in document coordinates: left edge, top and bottom.
+    x: f32,
+    top: f32,
+    bottom: f32,
+}
+
 /// The image whose alt text is being edited: a floating field under the picture.
 struct AltEditState {
     block_id: String,
@@ -910,12 +992,30 @@ pub struct BlockEditor {
     hover_code: Option<String>,
     /// The code block's language picker, when open.
     language_picker: Option<LanguagePickerState>,
+    /// The callout-kind picker, when open.
+    callout_picker: Option<CalloutPickerState>,
     /// The `[[wiki link]]` tip: the link the caret is in, and where its actions float.
     link_tip: Option<LinkTipState>,
+    /// The ordinary `[text](url)` link tip: the link the caret is in, and where it floats.
+    url_tip: Option<UrlTipState>,
+    /// The heading-anchor editor, when open.
+    anchor_edit: Option<AnchorEditState>,
+    /// The callout block whose icon is under the pointer (paints its hover fill).
+    hover_callout: Option<String>,
+    /// The heading whose `{#id}` control is under the pointer (paints its hover fill).
+    hover_anchor: Option<String>,
+    /// The image block whose resize grip is under the pointer (drives the resize cursor).
+    hover_image_grip: Option<String>,
+    /// The image resize gesture in flight.
+    image_resize: Option<ImageResizeState>,
     /// The tip's edit field (display text / note search), while one is open.
     tip_edit: Option<TipEditState>,
     /// The tip popup's rectangle in the editor root's own coordinates (outside-click close).
     tip_rect_local: Option<(f32, f32, f32, f32)>,
+    /// The ordinary link tip's popup rectangle in the editor root's own coordinates.
+    url_tip_rect_local: Option<(f32, f32, f32, f32)>,
+    /// The heading-anchor editor's card rectangle in the editor root's own coordinates.
+    anchor_rect_local: Option<(f32, f32, f32, f32)>,
     /// A transient toast (Copy's "Copied"); `generation` invalidates stale hide timers.
     toast: Option<ToastState>,
     toast_generation: u64,
@@ -965,7 +1065,7 @@ impl BlockEditor {
             }
             let handled = weak
                 .update(cx, |editor, cx| {
-                    editor.claim_app_chord(escape, duplicate, cx)
+                    editor.claim_app_chord(escape, duplicate, window, cx)
                 })
                 .unwrap_or(false);
             if handled {
@@ -1000,9 +1100,18 @@ impl BlockEditor {
             hover_table: None,
             hover_code: None,
             language_picker: None,
+            callout_picker: None,
             link_tip: None,
+            url_tip: None,
+            anchor_edit: None,
+            hover_callout: None,
+            hover_anchor: None,
+            hover_image_grip: None,
+            image_resize: None,
             tip_edit: None,
             tip_rect_local: None,
+            url_tip_rect_local: None,
+            anchor_rect_local: None,
             toast: None,
             toast_generation: 0,
             wiki_menu: None,
@@ -1033,9 +1142,18 @@ impl BlockEditor {
         self.hover_table = None;
         self.hover_code = None;
         self.language_picker = None;
+        self.callout_picker = None;
         self.link_tip = None;
+        self.url_tip = None;
+        self.anchor_edit = None;
+        self.hover_callout = None;
+        self.hover_anchor = None;
+        self.hover_image_grip = None;
+        self.image_resize = None;
         self.tip_edit = None;
         self.tip_rect_local = None;
+        self.url_tip_rect_local = None;
+        self.anchor_rect_local = None;
         self.toast = None;
         cx.notify();
     }
@@ -1129,6 +1247,34 @@ impl BlockEditor {
         {
             self.link_tip = None;
             self.tip_edit = None;
+        }
+        if self
+            .url_tip
+            .as_ref()
+            .is_some_and(|tip| self.document.block_index(&tip.block_id).is_none())
+        {
+            self.url_tip = None;
+        }
+        if self
+            .callout_picker
+            .as_ref()
+            .is_some_and(|picker| self.document.block_index(&picker.block_id).is_none())
+        {
+            self.callout_picker = None;
+        }
+        if self
+            .anchor_edit
+            .as_ref()
+            .is_some_and(|state| self.document.block_index(&state.block_id).is_none())
+        {
+            self.anchor_edit = None;
+        }
+        if self
+            .image_resize
+            .as_ref()
+            .is_some_and(|state| self.document.block_index(&state.block_id).is_none())
+        {
+            self.image_resize = None;
         }
         if let Some(on_change) = &self.on_change {
             let blocks = self.document.blocks().to_vec();
@@ -1455,6 +1601,17 @@ impl BlockEditor {
         self.block_menu = None;
     }
 
+    /// The anchor context the block menu's rows need: `None` for a block that cannot carry an
+    /// anchor, `Some("")` for an unanchored heading, `Some(" {#id}")` for an anchored one.
+    fn block_menu_heading_anchor(&self) -> Option<String> {
+        let ids = self.block_menu_ids();
+        let block = ids.first().and_then(|id| self.document.block_by_id(id))?;
+        if block.block_type.heading_level().is_none() {
+            return None;
+        }
+        Some(block.heading_anchor.clone().unwrap_or_default())
+    }
+
     /// The ids a block-menu action applies to.
     fn block_menu_ids(&self) -> Vec<String> {
         self.block_menu
@@ -1592,7 +1749,10 @@ impl BlockEditor {
             let changed = self.hover_handle.take().is_some()
                 | self.hover_image.take().is_some()
                 | self.hover_table.take().is_some()
-                | self.hover_code.take().is_some();
+                | self.hover_code.take().is_some()
+                | self.hover_callout.take().is_some()
+                | self.hover_anchor.take().is_some()
+                | self.hover_image_grip.take().is_some();
             if changed {
                 cx.notify();
             }
@@ -1608,6 +1768,41 @@ impl BlockEditor {
             .map(|block| block.id.clone());
         if hovered_image != self.hover_image {
             self.hover_image = hovered_image;
+            cx.notify();
+        }
+        // The image resize grip (only while the image itself is hovered: the grip is revealed by
+        // `.image-frame:hover` in the original).
+        let hovered_grip = if self.hover_image.is_some() {
+            layout
+                .image_resize_at(local)
+                .map(|block| block.index)
+                .and_then(|index| self.document.block(index))
+                .map(|block| block.id.clone())
+        } else {
+            None
+        };
+        if hovered_grip != self.hover_image_grip {
+            self.hover_image_grip = hovered_grip;
+            cx.notify();
+        }
+        // The callout's icon is a button (`.callout-icon:hover`); the heading anchor control is one
+        // too (`.heading-anchor:hover`).
+        let hovered_callout = layout
+            .callout_icon_at(local)
+            .map(|block| block.index)
+            .and_then(|index| self.document.block(index))
+            .map(|block| block.id.clone());
+        if hovered_callout != self.hover_callout {
+            self.hover_callout = hovered_callout;
+            cx.notify();
+        }
+        let hovered_anchor = layout
+            .heading_anchor_at(local)
+            .map(|block| block.index)
+            .and_then(|index| self.document.block(index))
+            .map(|block| block.id.clone());
+        if hovered_anchor != self.hover_anchor {
+            self.hover_anchor = hovered_anchor;
             cx.notify();
         }
         // The table hover target includes the toolbar above the grid and the two add strips, so the
@@ -1841,9 +2036,14 @@ impl BlockEditor {
         self.block_menu = None;
         self.wiki_menu = None;
         self.language_picker = None;
+        self.callout_picker = None;
         self.link_tip = None;
+        self.url_tip = None;
+        self.anchor_edit = None;
         self.tip_edit = None;
         self.tip_rect_local = None;
+        self.url_tip_rect_local = None;
+        self.anchor_rect_local = None;
         self.toolbar_anchor = None;
         self.menu_rect_local = None;
     }
@@ -1911,7 +2111,12 @@ impl BlockEditor {
 
     /// Keys the open block menu consumes: arrows walk the rows (or the colour grid) and Enter
     /// activates the highlighted one.
-    fn on_block_menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    fn on_block_menu_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(menu) = self.block_menu.clone() else {
             return false;
         };
@@ -1924,7 +2129,12 @@ impl BlockEditor {
             let (current_type, current_color) = self.block_menu_context();
             let next = match menu.page {
                 BlockMenuPage::Main | BlockMenuPage::Turn => {
-                    let rows = menus::block_menu_rows(menu.page, current_type, current_color);
+                    let rows = menus::block_menu_rows(
+                        menu.page,
+                        current_type,
+                        current_color,
+                        self.block_menu_heading_anchor().as_deref(),
+                    );
                     menus::next_block_menu_row(&rows, menu.active, direction)
                 }
                 BlockMenuPage::Color => menus::next_color_option(menu.active, direction),
@@ -1948,10 +2158,16 @@ impl BlockEditor {
                 }
                 BlockMenuPage::Main | BlockMenuPage::Turn => {
                     let (current_type, current_color) = self.block_menu_context();
-                    let rows = menus::block_menu_rows(menu.page, current_type, current_color);
+                    let heading_anchor = self.block_menu_heading_anchor();
+                    let rows = menus::block_menu_rows(
+                        menu.page,
+                        current_type,
+                        current_color,
+                        heading_anchor.as_deref(),
+                    );
                     if let Some(menus::BlockMenuRow::Item { action, .. }) = rows.get(menu.active) {
                         let action = *action;
-                        self.run_block_menu_action(action, cx);
+                        self.run_block_menu_action(action, window, cx);
                     }
                 }
             }
@@ -2554,6 +2770,206 @@ impl BlockEditor {
                     }
                 }
             }
+            // Pass 5 (editor polish): the image resize grip, the heading anchor editor, the
+            // callout kind picker, a multi-cell table paste and the ordinary link tip.
+            "imageresize" => {
+                let found = self
+                    .document
+                    .blocks()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, block)| {
+                        (block.block_type == BlockType::Image && block.image.is_some())
+                            .then_some(index)
+                    });
+                let Some(index) = found else {
+                    return;
+                };
+                let Some(block_layout) = layout.block(index) else {
+                    return;
+                };
+                let Some(image) = block_layout.image else {
+                    return;
+                };
+                let Some(block_id) = self.document.block(index).map(|block| block.id.clone())
+                else {
+                    return;
+                };
+                let column = f32::from(block_layout.text_width);
+                let start = f32::from(image.width);
+                let mut resize_argument = argument.as_str();
+                let commit = resize_argument.ends_with(":commit");
+                if commit {
+                    resize_argument = resize_argument.trim_end_matches(":commit");
+                }
+                let requested = resize_argument
+                    .parse::<f32>()
+                    .unwrap_or((start * 0.7).max(96.0));
+                let width = image::resize_width_1to1(start, requested - start, column);
+                self.hover_image = Some(block_id.clone());
+                self.hover_image_grip = Some(block_id.clone());
+                self.image_resize = Some(ImageResizeState {
+                    block_id,
+                    start_x: 0.0,
+                    start_width: start,
+                    column_width: column,
+                    width: Some(width),
+                });
+                // The overlay is built from the previous frame's layout; one more frame lets the
+                // grip and hover controls line up with the resized picture for the capture.
+                window.request_animation_frame();
+                if commit {
+                    // End-to-end evidence: let the release commit the width (and autosave) through
+                    // the production path, after this frame.
+                    let weak = cx.entity().downgrade();
+                    window.defer(cx, move |_window, cx| {
+                        let _ = weak.update(cx, |editor, cx| editor.finish_image_resize(cx));
+                    });
+                }
+            }
+            "anchormenu" => {
+                let found = self
+                    .document
+                    .blocks()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, block)| {
+                        block.block_type.heading_level().is_some().then_some(index)
+                    });
+                let Some(index) = found else {
+                    return;
+                };
+                // An anchored heading is what the capture should show: the affordance and the
+                // seeded field both follow the block's suffix.
+                if self
+                    .document
+                    .block(index)
+                    .is_some_and(|block| block.heading_anchor.is_none())
+                {
+                    self.document
+                        .set_block_heading_anchor(index, Some(" {#section}".to_string()));
+                }
+                let Some(block_layout) = layout.block(index) else {
+                    return;
+                };
+                let anchor = layout
+                    .heading_anchor_rect(block_layout)
+                    .or_else(|| {
+                        let origin = block_layout.text_origin(&layout);
+                        Some(Bounds::new(
+                            point(origin.x, block_layout.top),
+                            size(px(120.0), block_layout.height),
+                        ))
+                    })
+                    .map(|rect| tip::TipAnchor {
+                        x: f32::from(rect.left()),
+                        top: f32::from(rect.top()),
+                        bottom: f32::from(rect.bottom()),
+                    });
+                let Some(anchor) = anchor else {
+                    return;
+                };
+                self.open_anchor_editor(index, anchor, window, cx);
+                if argument.eq_ignore_ascii_case("save") {
+                    // End-to-end evidence: type a changed id and commit it on Enter's path.
+                    let weak = cx.entity().downgrade();
+                    window.defer(cx, move |window, cx| {
+                        let _ = weak.update(cx, |editor, cx| {
+                            if let Some(state) = &editor.anchor_edit {
+                                let input = state.input.clone();
+                                let _ = input.update(cx, |field, cx| {
+                                    field.set_text("intro", cx);
+                                });
+                            }
+                            editor.commit_anchor_edit(true, window, cx);
+                        });
+                    });
+                }
+            }
+            "calloutpicker" => {
+                let found = self
+                    .document
+                    .blocks()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, block)| {
+                        (block.block_type == BlockType::Callout).then_some(index)
+                    });
+                let Some(index) = found else {
+                    return;
+                };
+                let Some(block_layout) = layout.block(index) else {
+                    return;
+                };
+                let Some(rect) = layout.callout_icon_rect(block_layout) else {
+                    return;
+                };
+                let anchor = MenuAnchor {
+                    x: f32::from(rect.left()),
+                    top: f32::from(rect.top()),
+                    bottom: f32::from(rect.bottom()),
+                };
+                self.open_callout_picker(index, anchor, window, cx);
+                if !argument.is_empty() {
+                    // End-to-end evidence: apply the requested kind through the production path.
+                    let weak = cx.entity().downgrade();
+                    let kind = argument.clone();
+                    window.defer(cx, move |_window, cx| {
+                        let _ = weak.update(cx, |editor, cx| {
+                            if let Some(value) = callout::picker_items(false)
+                                .iter()
+                                .chain(callout::picker_items(true).iter())
+                                .find(|item| item.value.eq_ignore_ascii_case(&kind))
+                                .map(|item| item.value)
+                            {
+                                editor.apply_callout_kind(value, cx);
+                            }
+                        });
+                    });
+                }
+            }
+            "tablepaste" => {
+                let found = self
+                    .document
+                    .blocks()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, block)| {
+                        (block.block_type == BlockType::Table).then_some(index)
+                    });
+                let Some(index) = found else {
+                    return;
+                };
+                let (row, column) = argument
+                    .split_once('-')
+                    .map(|(row, column)| {
+                        (
+                            row.parse::<usize>().unwrap_or(0),
+                            column.parse::<usize>().unwrap_or(0),
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                self.begin_table_edit(index, CellPos { row, column }, 0, cx);
+                self.hover_table = self.document.block(index).map(|block| block.id.clone());
+                let text = "Alpha\tBeta\tGamma\n1\t2\t3".to_string();
+                self.paste_into_table_cell(&text, cx);
+            }
+            "linktip" => {
+                let mut found = None;
+                for index in 0..self.document.block_count() {
+                    let doc = self.document.inline_doc(index);
+                    if let Some(span) = link::link_spans(&doc).first() {
+                        found = Some((index, span.range.start));
+                        break;
+                    }
+                }
+                let Some((index, start)) = found else {
+                    return;
+                };
+                self.document.set_cursor(Cursor::new(index, start), false);
+                self.focus_handle.focus(window);
+                self.sync_url_tip(true);
+            }
             "drag" => {
                 let root = clamp_index(argument.parse::<usize>().unwrap_or(2));
                 let target = clamp_index(root + 2);
@@ -2620,6 +3036,12 @@ impl BlockEditor {
             notes: &self.host.notes,
             note_id: &self.host.note_id,
         };
+        // A resize drag previews its live width through the layout, not the document: the gesture
+        // commits as a single edit when the pointer is released.
+        let image_resize = self.image_resize.as_ref().and_then(|state| {
+            let index = self.document.block_index(&state.block_id)?;
+            Some((index, state.width?))
+        });
         let layout = layout::layout_document(
             &mut self.document,
             &self.options,
@@ -2629,6 +3051,7 @@ impl BlockEditor {
             &wiki,
             window,
             &mut self.shaping,
+            image_resize,
         );
         self.viewport_width = width;
         self.layout = Some(layout.clone());
@@ -2719,6 +3142,13 @@ impl BlockEditor {
             return;
         }
 
+        // The anchor editor's field owns the keyboard: Enter/Escape run its TextInput actions
+        // first (bubbling from the focused field), and no editor chord may edit the note under it.
+        if self.anchor_edit.is_some() {
+            cx.stop_propagation();
+            return;
+        }
+
         // The code block's language picker is modal for the editor's own keys: arrows/Enter walk and
         // apply rows, Escape dismisses, Backspace edits the filter. Printable characters reach the
         // filter through the platform insert funnel below.
@@ -2726,6 +3156,16 @@ impl BlockEditor {
             if self.on_language_picker_key(&key, cx) {
                 cx.stop_propagation();
                 return;
+            }
+            cx.stop_propagation();
+            return;
+        }
+
+        // The callout-kind picker is modal the same way: arrows/Enter/Escape, everything else
+        // discarded (it has no filter box).
+        if self.callout_picker.is_some() {
+            if !cmd {
+                self.on_callout_picker_key(&lower, cx);
             }
             cx.stop_propagation();
             return;
@@ -2763,7 +3203,7 @@ impl BlockEditor {
             return;
         }
         // An open block menu walks its rows with the arrows and activates with Enter.
-        if self.block_menu.is_some() && self.on_block_menu_key(&key, cx) {
+        if self.block_menu.is_some() && self.on_block_menu_key(&key, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -3089,10 +3529,10 @@ impl BlockEditor {
         let Some(text) = item.text() else {
             return;
         };
-        // A cell is one line: a pasted paragraph is flattened into it (complex paste stays out).
+        // A focused cell takes the paste: one line is typed at its caret, a tab/newline grid fills
+        // the table from that cell (`onTableCellPaste`).
         if self.table_edit.is_some() {
-            let flat: String = text.replace(['\n', '\r'], " ");
-            self.type_table_cell(&flat, cx);
+            self.paste_into_table_cell(&text, cx);
             return;
         }
         self.document.insert_plain_text(&text);
@@ -3141,6 +3581,12 @@ impl BlockEditor {
             }
         }
 
+        // ---- the image resize grip: a drag resizes, a click below the slop does nothing ----
+        if let Some((index, width, column_width)) = self.image_resize_handle_at(event.position) {
+            self.start_image_resize(index, event.position, width, column_width, cx);
+            return;
+        }
+
         // ---- images: click-to-zoom (the hover controls are overlay buttons) ----
         if let Some(index) = self.image_at_point(event.position) {
             self.close_menus();
@@ -3169,6 +3615,28 @@ impl BlockEditor {
             }
         }
         self.table_edit = None;
+
+        // ---- the heading's `{#id}` control opens the anchor editor under it ----
+        if let Some((index, rect)) = self.heading_anchor_at_point(event.position) {
+            let anchor = tip::TipAnchor {
+                x: f32::from(rect.left()),
+                top: f32::from(rect.top()),
+                bottom: f32::from(rect.bottom()),
+            };
+            self.open_anchor_editor(index, anchor, window, cx);
+            return;
+        }
+
+        // ---- the callout's icon opens the kind picker under it ----
+        if let Some((index, rect)) = self.callout_icon_at_point(event.position) {
+            let anchor = MenuAnchor {
+                x: f32::from(rect.left()),
+                top: f32::from(rect.top()),
+                bottom: f32::from(rect.bottom()),
+            };
+            self.open_callout_picker(index, anchor, window, cx);
+            return;
+        }
 
         // ---- the interactive chrome inside a block ----
         if let Some(hit) = layout.chrome_at(local) {
@@ -3249,6 +3717,22 @@ impl BlockEditor {
                 });
             if let Some(fallback) = fallback {
                 cursor = fallback;
+            }
+        }
+        // A ⌘/Ctrl-click on an ordinary `[text](url)` opens it in the browser — the same mod-click
+        // contract as a wiki chip (the original's `openHref`). A plain click just places the caret,
+        // which is what lets the link tip open under it.
+        if event.click_count == 1
+            && !event.modifiers.shift
+            && (event.modifiers.platform || event.modifiers.control)
+        {
+            if let Some(url) = self.url_link_at(cursor.block, cursor.offset) {
+                if link::is_external_url(&url.href) {
+                    self.document.set_cursor(cursor, false);
+                    cx.open_url(&url.href);
+                    cx.notify();
+                    return;
+                }
             }
         }
         // A click on a `[[wiki link]]` chip: ⌘/Ctrl-click follows it, a plain click lands the caret
@@ -3362,6 +3846,10 @@ impl BlockEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.image_resize.is_some() {
+            self.update_image_resize(event.position, cx);
+            return;
+        }
         if self.handle_press.is_some() || self.drag.is_some() {
             self.handle_pointer_move(event.position, cx);
             return;
@@ -3420,6 +3908,10 @@ impl BlockEditor {
 
     fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.is_selecting = false;
+        if self.image_resize.is_some() {
+            self.finish_image_resize(cx);
+            return;
+        }
         if self.handle_press.is_some() || self.drag.is_some() {
             self.finish_handle_press(cx);
         }
@@ -3428,12 +3920,21 @@ impl BlockEditor {
     /// Window-level pointer routing: a drag survives leaving the editor surface, and a press outside
     /// an open menu dismisses it (the original listens on `document` for both).
     fn on_window_pointer_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.image_resize.is_some() {
+            self.update_image_resize(position, cx);
+            return;
+        }
         if self.handle_press.is_some() || self.drag.is_some() {
             self.handle_pointer_move(position, cx);
         }
     }
 
     fn on_window_pointer_up(&mut self, cx: &mut Context<Self>) {
+        if self.image_resize.is_some() {
+            self.is_selecting = false;
+            self.finish_image_resize(cx);
+            return;
+        }
         if self.handle_press.is_some() || self.drag.is_some() {
             self.is_selecting = false;
             self.finish_handle_press(cx);
@@ -3474,10 +3975,27 @@ impl BlockEditor {
             self.focus_handle.focus(window);
             cx.notify();
         }
+        // The callout-kind picker is anchored to its icon and closes on anything that means the
+        // reader has moved on (`useAnchoredOverlay`).
+        if self.callout_picker.is_some() && outside(self.menu_rect_local) {
+            self.callout_picker = None;
+            self.focus_handle.focus(window);
+            cx.notify();
+        }
+        // The anchor editor saves on click-away (`onClose` → `save(false)`); Escape is the one path
+        // that discards the draft.
+        if self.anchor_edit.is_some() && outside(self.anchor_rect_local) {
+            self.commit_anchor_edit(false, window, cx);
+        }
         // The wiki tip is a light touch: a press anywhere else dismisses it (the original hides it
         // when the caret leaves the link; a click does that without waiting for the next frame).
         if self.link_tip.is_some() && outside(self.tip_rect_local) {
             self.close_link_tip();
+            cx.notify();
+        }
+        // The ordinary link tip dismisses the same way.
+        if self.url_tip.is_some() && outside(self.url_tip_rect_local) {
+            self.close_url_tip();
             cx.notify();
         }
         if self.alt_edit.is_some() && outside(self.alt_rect_local) {
@@ -3715,6 +4233,15 @@ impl BlockEditor {
         let local = self.local_point(position)?;
         let layout = self.layout.as_ref()?;
         layout.image_at(local).map(|block| block.index)
+    }
+
+    /// The ordinary `[text](url)` link whose text contains `offset` in `block`, if any.
+    fn url_link_at(&mut self, block: usize, offset: usize) -> Option<link::LinkSpan> {
+        if block >= self.document.block_count() {
+            return None;
+        }
+        let doc = self.document.inline_doc(block);
+        link::link_at(&doc, offset)
     }
 
     /// Click-to-zoom: open the shared lightbox on an image block's attachment.
@@ -4422,6 +4949,369 @@ impl BlockEditor {
     }
 
     // =========================================================================================
+    // Heading anchors + callout kind (the block-level controls the original hangs an editor or a
+    // picker off) and the image resize gesture
+    // =========================================================================================
+
+    /// The heading whose `{#id}` control is under a window position, with the control's rect.
+    fn heading_anchor_at_point(&self, position: Point<Pixels>) -> Option<(usize, Bounds<Pixels>)> {
+        let local = self.local_point(position)?;
+        let layout = self.layout.as_ref()?;
+        let block = layout.heading_anchor_at(local)?;
+        let rect = layout.heading_anchor_rect(block)?;
+        Some((block.index, rect))
+    }
+
+    /// The callout whose icon is under a window position, with the button's rect.
+    fn callout_icon_at_point(&self, position: Point<Pixels>) -> Option<(usize, Bounds<Pixels>)> {
+        let local = self.local_point(position)?;
+        let layout = self.layout.as_ref()?;
+        let block = layout.callout_icon_at(local)?;
+        let rect = layout.callout_icon_rect(block)?;
+        Some((block.index, rect))
+    }
+
+    /// Open the `{#id}` editor for a heading (`onEditAnchor`), hanging the card under `anchor`.
+    fn open_anchor_editor(
+        &mut self,
+        index: usize,
+        anchor: tip::TipAnchor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(block) = self.document.block(index) else {
+            return;
+        };
+        if block.block_type.heading_level().is_none() {
+            return;
+        }
+        let block_id = block.id.clone();
+        let original = block.heading_anchor.clone();
+        let style = self.text_input_style(14.0, 18.0);
+        let editor = cx.entity();
+        let submit_editor = editor.clone();
+        let escape_editor = editor.clone();
+        let blur_editor = editor.clone();
+        let input = cx.new(|cx| {
+            TextInput::new(style, cx)
+                .placeholder("anchor-id")
+                .on_submit(move |window, cx| {
+                    let _ = submit_editor
+                        .update(cx, |editor, cx| editor.commit_anchor_edit(true, window, cx));
+                    cx.stop_propagation();
+                })
+                .on_escape(move |window, cx| {
+                    let _ = escape_editor
+                        .update(cx, |editor, cx| editor.cancel_anchor_edit(window, cx));
+                    cx.stop_propagation();
+                })
+                .on_blur(move |window, cx| {
+                    let _ = blur_editor.update(cx, |editor, cx| {
+                        editor.commit_anchor_edit(false, window, cx)
+                    });
+                })
+        });
+        let seed = anchor::editor_seed(original.as_deref());
+        let _ = input.update(cx, |field, cx| {
+            field.set_text(seed, cx);
+            // The original selects the field's contents on placement; a `requestAnimationFrame` is
+            // not needed here because the port focuses the real field directly.
+            field.select_all(cx);
+            field.focus(window, cx);
+        });
+        self.close_menus();
+        self.anchor_edit = Some(AnchorEditState {
+            block_id,
+            original,
+            anchor,
+            input,
+        });
+        self.anchor_rect_local = None;
+        cx.notify();
+    }
+
+    /// Save the anchor field (`Enter`, a click elsewhere, or a blur) and close the card. The typed
+    /// text goes through [`anchor::anchor_suffix`], so an unchanged set keeps the line's spelling.
+    fn commit_anchor_edit(
+        &mut self,
+        from_keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.anchor_edit.take() else {
+            return;
+        };
+        let Some(index) = self.document.block_index(&state.block_id) else {
+            cx.notify();
+            return;
+        };
+        let value = state.input.read(cx).content().to_string();
+        let next = anchor::anchor_suffix(&value, state.original.as_deref());
+        let changed = self.document.set_block_heading_anchor(index, next);
+        if from_keyboard {
+            // `fromKeyboard`'s focus request: Enter hands the keyboard back at the heading's end.
+            let len = self.document.text_of_cached(index).len();
+            self.document.set_cursor(Cursor::new(index, len), false);
+            self.focus_handle.focus(window);
+        }
+        // A click-away commit deliberately keeps whatever focus the click moved (`fromKeyboard`
+        // false): it must not pull the keyboard back into the editor.
+        if changed {
+            self.after_edit(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Escape / the card's own close: drop the draft and keep the heading exactly as it was.
+    fn cancel_anchor_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.anchor_edit.take() else {
+            return;
+        };
+        let index = self.document.block_index(&state.block_id);
+        if let Some(index) = index {
+            let len = self.document.text_of_cached(index).len();
+            self.document.set_cursor(Cursor::new(index, len), false);
+        }
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    /// The rows the open callout picker shows (`CALLOUT_ITEMS`, or a YFM container's smaller set).
+    fn callout_picker_items(&self) -> Vec<callout::PickerItem> {
+        let Some(picker) = &self.callout_picker else {
+            return Vec::new();
+        };
+        let yfm_note = self
+            .document
+            .block_by_id(&picker.block_id)
+            .and_then(|block| block.yfm.as_ref())
+            .is_some_and(|yfm| yfm.kind == gn_core::block_model::YfmKind::Note);
+        callout::picker_items(yfm_note)
+    }
+
+    /// Open the callout-kind picker, anchored to the icon that asked (`onPickCalloutKind`).
+    fn open_callout_picker(
+        &mut self,
+        index: usize,
+        anchor: MenuAnchor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(block) = self.document.block(index) else {
+            return;
+        };
+        if block.block_type != BlockType::Callout {
+            return;
+        }
+        let yfm_note = block
+            .yfm
+            .as_ref()
+            .is_some_and(|yfm| yfm.kind == gn_core::block_model::YfmKind::Note);
+        let items = callout::picker_items(yfm_note);
+        let current = callout::current_index(&items, block.callout_kind.as_deref());
+        self.callout_picker = Some(CalloutPickerState {
+            block_id: block.id.clone(),
+            anchor,
+            active: current,
+        });
+        self.hover_callout = Some(block.id.clone());
+        // One floating surface at a time: the callout icon must not sit under a link tip that was
+        // already open when the pointer came here.
+        self.close_menus();
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    fn close_callout_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.callout_picker.take().is_some() {
+            self.focus_handle.focus(window);
+            cx.notify();
+        }
+    }
+
+    /// Keys the open callout picker consumes: arrows walk the rows, Enter/Tab applies, Escape
+    /// dismisses. It has no filter box, so every other key is swallowed (the picker owns the
+    /// interaction; typing must not land in the note underneath).
+    fn on_callout_picker_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let count = self.callout_picker_items().len();
+        match key {
+            "up" | "down" => {
+                if let Some(picker) = &mut self.callout_picker {
+                    if count > 0 {
+                        picker.active = if key == "up" {
+                            (picker.active + count - 1) % count
+                        } else {
+                            (picker.active + 1) % count
+                        };
+                    }
+                }
+                cx.notify();
+                true
+            }
+            "enter" | "tab" => {
+                let items = self.callout_picker_items();
+                let active = self
+                    .callout_picker
+                    .as_ref()
+                    .map(|picker| picker.active)
+                    .unwrap_or(0);
+                if let Some(item) = items.get(active.min(items.len().saturating_sub(1))) {
+                    self.apply_callout_kind(item.value, cx);
+                } else {
+                    self.callout_picker = None;
+                    cx.notify();
+                }
+                true
+            }
+            "escape" => {
+                self.callout_picker = None;
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Apply a picked callout kind to the picker's block (one structural undo step).
+    fn apply_callout_kind(&mut self, value: &'static str, cx: &mut Context<Self>) {
+        let Some(picker) = self.callout_picker.take() else {
+            return;
+        };
+        let Some(index) = self.document.block_index(&picker.block_id) else {
+            cx.notify();
+            return;
+        };
+        self.hover_callout = Some(picker.block_id);
+        if self
+            .document
+            .set_callout_kind(index, Some(value.to_string()))
+        {
+            self.after_edit(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    // ----- image drag-resize (`AttachmentImage.onResizeDown`) ------------------------------
+
+    /// The resize grip under a window position: (block index, laid-out width, column cap).
+    fn image_resize_handle_at(&self, position: Point<Pixels>) -> Option<(usize, f32, f32)> {
+        let local = self.local_point(position)?;
+        let layout = self.layout.as_ref()?;
+        let block = layout.image_resize_at(local)?;
+        let image = block.image?;
+        Some((
+            block.index,
+            f32::from(image.width),
+            f32::from(block.text_width),
+        ))
+    }
+
+    /// Begin the resize gesture on the grip. The image's width is previewed by the layout, not
+    /// written, so the whole gesture is one document edit.
+    fn start_image_resize(
+        &mut self,
+        index: usize,
+        position: Point<Pixels>,
+        width: f32,
+        column_width: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(block) = self.document.block(index) else {
+            return;
+        };
+        let block_id = block.id.clone();
+        self.close_menus();
+        self.block_selection = None;
+        self.is_selecting = false;
+        self.hover_image = Some(block_id.clone());
+        self.hover_image_grip = Some(block_id.clone());
+        self.image_resize = Some(ImageResizeState {
+            block_id,
+            start_x: f32::from(position.x),
+            start_width: width,
+            column_width,
+            width: None,
+        });
+        cx.notify();
+    }
+
+    /// Track the pointer during a resize: past the shared slop the image follows it 1:1, clamped to
+    /// `[MIN_WIDTH, column]`.
+    fn update_image_resize(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(state) = &mut self.image_resize else {
+            return;
+        };
+        let delta = f32::from(position.x) - state.start_x;
+        // Once the drag has started it stays started even if the pointer travels back through the
+        // slop (the original's `moved` flag gates only the first move).
+        let width = match state.width {
+            None => image::resize_width(state.start_width, delta, state.column_width),
+            Some(_) => Some(image::resize_width_1to1(
+                state.start_width,
+                delta,
+                state.column_width,
+            )),
+        };
+        let Some(width) = width else {
+            return;
+        };
+        if state.width != Some(width) {
+            state.width = Some(width);
+            cx.notify();
+        }
+    }
+
+    /// End the gesture: a click below the slop writes nothing; a drag commits one width.
+    fn finish_image_resize(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.image_resize.take() else {
+            return;
+        };
+        self.hover_image_grip = None;
+        let Some(width) = state.width else {
+            cx.notify();
+            return;
+        };
+        let Some(index) = self.document.block_index(&state.block_id) else {
+            cx.notify();
+            return;
+        };
+        let Some(image) = self
+            .document
+            .block(index)
+            .and_then(|block| block.image.clone())
+        else {
+            cx.notify();
+            return;
+        };
+        let committed = Some(image::committed_width(width));
+        // A drag that returns to the image's own width is not an edit — it must not leave an undo
+        // step (or a `=Wx` suffix) behind.
+        if image.width == committed && image.height.is_none() {
+            cx.notify();
+            return;
+        }
+        let mut next = image;
+        next.width = committed;
+        // The ratio follows the width; a stale height would letterbox the picture on reload.
+        next.height = None;
+        if self.document.set_image(index, next) {
+            self.after_edit(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Abandon a resize (Escape): the document was never touched, so there is nothing to undo.
+    fn cancel_image_resize(&mut self, cx: &mut Context<Self>) {
+        if self.image_resize.take().is_some() {
+            self.hover_image_grip = None;
+            cx.notify();
+        }
+    }
+
+    // =========================================================================================
     // Wiki-link tip (WikiLinkTip.tsx + the tip logic in Editor.tsx)
     // =========================================================================================
 
@@ -4437,6 +5327,10 @@ impl BlockEditor {
             || self.link_editor.is_some()
             || self.alt_edit.is_some()
             || self.drag.is_some()
+            || self.language_picker.is_some()
+            || self.callout_picker.is_some()
+            || self.anchor_edit.is_some()
+            || self.image_resize.is_some()
         {
             return None;
         }
@@ -4760,6 +5654,140 @@ impl BlockEditor {
             .set_cursor(Cursor::new(index, tip.end.min(len)), false);
         self.focus_handle.focus(window);
         self.table_edit = None;
+    }
+
+    // =========================================================================================
+    // Ordinary link tip (`[text](url)` — the original's `anchorTip`)
+    // =========================================================================================
+
+    /// The ordinary link the caret is in, and its first line's rectangle (the original measures the
+    /// `<a>`'s `getBoundingClientRect`).
+    fn url_tip_candidate(&mut self) -> Option<UrlTipState> {
+        // One floating surface at a time, and the wiki tip wins its own link kind.
+        if self.block_selection.is_some()
+            || self.table_edit.is_some()
+            || self.slash.is_some()
+            || self.wiki_menu.is_some()
+            || self.block_menu.is_some()
+            || self.link_editor.is_some()
+            || self.alt_edit.is_some()
+            || self.drag.is_some()
+            || self.tip_edit.is_some()
+            || self.language_picker.is_some()
+            || self.callout_picker.is_some()
+            || self.anchor_edit.is_some()
+            || self.image_resize.is_some()
+            || self.link_tip.is_some()
+        {
+            return None;
+        }
+        let selection = self.document.selection();
+        let (start, end) = selection.normalized();
+        if start != end || start.block >= self.document.block_count() {
+            return None;
+        }
+        let index = start.block;
+        let (block_id, editable, block_type) = {
+            let block = self.document.block(index)?;
+            (block.id.clone(), block.is_editable(), block.block_type)
+        };
+        if !editable || block_type == BlockType::Code {
+            return None;
+        }
+        let doc = self.document.inline_doc(index);
+        let span = link::link_at(&doc, start.offset)?;
+        if span.href.trim().is_empty() {
+            return None;
+        }
+        let layout = self.layout.as_ref()?;
+        let block_layout = layout.block(index)?;
+        let shaped = block_layout.text.as_ref()?;
+        let origin = block_layout.text_origin(layout);
+        let first = shaped.caret_point(span.range.start);
+        let last_offset = if span.range.end > span.range.start {
+            span.range.end - 1
+        } else {
+            span.range.start
+        };
+        let last = shaped.caret_point(last_offset);
+        let x = origin.x + first.x;
+        let top = origin.y + first.y;
+        let bottom = origin.y + last.y + shaped.line_height;
+        Some(UrlTipState {
+            block_id,
+            range: span.range,
+            href: span.href,
+            x: f32::from(x),
+            top: f32::from(top),
+            bottom: f32::from(bottom),
+        })
+    }
+
+    /// Keep the link tip in step with the caret (the original's `selectionchange`): shown when the
+    /// caret sits inside/against a `[text](url)`, hidden otherwise.
+    fn sync_url_tip(&mut self, focused: bool) -> bool {
+        if self.tip_edit.is_some() || self.anchor_edit.is_some() || self.callout_picker.is_some() {
+            return false;
+        }
+        let next = focused.then(|| self.url_tip_candidate()).flatten();
+        if next == self.url_tip {
+            return false;
+        }
+        self.url_tip = next;
+        true
+    }
+
+    fn close_url_tip(&mut self) -> bool {
+        let had = self.url_tip.is_some();
+        self.url_tip = None;
+        self.url_tip_rect_local = None;
+        had
+    }
+
+    /// "Open": hand an external URL to the browser (relative attachment links are a shell concern
+    /// the port does not have an action for here).
+    fn open_url_tip_link(&mut self, cx: &mut Context<Self>) {
+        let Some(tip) = self.url_tip.take() else {
+            return;
+        };
+        if link::is_external_url(&tip.href) {
+            cx.open_url(&tip.href);
+        }
+        cx.notify();
+    }
+
+    /// "Edit": select the whole link and open the ⌘K card on it (`selectAnchor` + `linkRequest`).
+    fn edit_url_tip_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tip) = self.url_tip.take() else {
+            return;
+        };
+        let Some(index) = self.document.block_index(&tip.block_id) else {
+            cx.notify();
+            return;
+        };
+        self.document.set_selection(Selection {
+            anchor: Cursor::new(index, tip.range.start),
+            focus: Cursor::new(index, tip.range.end),
+        });
+        self.open_link_editor(window, cx);
+    }
+
+    /// "Unlink": strip the link markup, keep its words (`unlinkAnchor`).
+    fn remove_url_tip_link(&mut self, cx: &mut Context<Self>) {
+        let Some(tip) = self.url_tip.take() else {
+            return;
+        };
+        let Some(index) = self.document.block_index(&tip.block_id) else {
+            cx.notify();
+            return;
+        };
+        self.document
+            .set_cursor(Cursor::new(index, tip.range.start), false);
+        if self.document.set_link_range(index, tip.range.clone(), None) {
+            self.after_edit(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     // =========================================================================================
@@ -5153,6 +6181,56 @@ impl BlockEditor {
     }
 
     /// Type a character into the focused cell.
+    /// Paste clipboard text into the focused table cell (`onTableCellPaste`). A single line is
+    /// typed at the caret; anything with a tab or a newline is a grid: it fills the table from this
+    /// cell, growing rows/columns, and the caret lands at the paste's bottom-right corner. One undo
+    /// step for the whole paste.
+    fn paste_into_table_cell(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(state) = self.table_edit.clone() else {
+            return;
+        };
+        let Some(index) = self.table_edit_index() else {
+            return;
+        };
+        if table::is_single_cell_paste(text) {
+            self.type_table_cell(text, cx);
+            return;
+        }
+        let raw = table::paste_matrix(text);
+        // Cells are inline HTML, so the clipboard's text has to be escaped before it can be one.
+        let matrix: Vec<Vec<String>> = raw
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .map(|cell| table::escape_cell_text(cell))
+                    .collect()
+            })
+            .collect();
+        if matrix.is_empty() {
+            return;
+        }
+        if !self
+            .document
+            .paste_table_grid(index, state.pos.row, state.pos.column, &matrix)
+        {
+            cx.notify();
+            return;
+        }
+        let last_row = matrix.len() - 1;
+        let last_column = matrix[last_row].len().saturating_sub(1);
+        let target = CellPos {
+            row: state.pos.row + last_row,
+            column: state.pos.column + last_column,
+        };
+        self.begin_table_edit(index, target, 0, cx);
+        let len = self.table_cell_text(index, target).len();
+        if let Some(edit) = &mut self.table_edit {
+            edit.cursor = len;
+        }
+        self.hover_table = self.document.block(index).map(|block| block.id.clone());
+        self.after_edit(cx);
+    }
+
     fn type_table_cell(&mut self, text: &str, cx: &mut Context<Self>) {
         let Some(state) = self.table_edit.clone() else {
             return;
@@ -5388,6 +6466,12 @@ impl EntityInputHandler for BlockEditor {
         if self.language_picker.is_some() && self.insert_into_language_filter(text, cx) {
             return;
         }
+        // The callout-kind picker has no filter box: while it is up, typed text is dropped rather
+        // than landing in the callout underneath (the picker owns the interaction).
+        if self.callout_picker.is_some() {
+            cx.notify();
+            return;
+        }
         // An explicit replacement range or a composition commit edits the marked range directly;
         // anything else is a plain character and runs the Markdown/menu funnel.
         if ime_replace_explicit(&mut self.document, range_utf16, text) {
@@ -5425,6 +6509,10 @@ impl EntityInputHandler for BlockEditor {
             return;
         }
         if self.language_picker.is_some() && self.insert_into_language_filter(new_text, cx) {
+            return;
+        }
+        if self.callout_picker.is_some() {
+            cx.notify();
             return;
         }
         // Composition text is provisional: it edits the document and is underlined, but it never
@@ -5502,10 +6590,13 @@ impl Render for BlockEditor {
         #[cfg(debug_assertions)]
         self.apply_debug_request(window, cx);
 
-        // The wiki tip follows the caret (`selectionchange`'s job in the original). The anchor is
+        // Both link tips follow the caret (`selectionchange`'s job in the original). The anchor is
         // measured from the last layout pass, so a change asks for one more frame; a stationary tip
         // settles after that second frame and stops re-requesting.
-        if self.sync_link_tip(self.focus_handle.is_focused(window)) {
+        let focused = self.focus_handle.is_focused(window);
+        let wiki_tip_changed = self.sync_link_tip(focused);
+        let url_tip_changed = self.sync_url_tip(focused);
+        if wiki_tip_changed || url_tip_changed {
             window.request_animation_frame();
         }
 
@@ -5583,7 +6674,13 @@ impl BlockEditor {
     /// selection, then select the caret's block. Clearing the selection is deliberately NOT
     /// consumed — a second Escape should step focus out of the editor, as the original's
     /// `onEscape` does, and the shell owns that step.
-    fn claim_app_chord(&mut self, escape: bool, duplicate: bool, cx: &mut Context<Self>) -> bool {
+    fn claim_app_chord(
+        &mut self,
+        escape: bool,
+        duplicate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if duplicate {
             if self.block_selection.is_none() {
                 return false;
@@ -5595,6 +6692,20 @@ impl BlockEditor {
         if !escape {
             return false;
         }
+        if self.anchor_edit.is_some() {
+            // The field's own Escape action runs first; this is the fallback for the card itself.
+            self.cancel_anchor_edit(window, cx);
+            return true;
+        }
+        if self.callout_picker.is_some() {
+            self.callout_picker = None;
+            cx.notify();
+            return true;
+        }
+        if self.image_resize.is_some() {
+            self.cancel_image_resize(cx);
+            return true;
+        }
         if self.language_picker.is_some() {
             self.language_picker = None;
             cx.notify();
@@ -5602,6 +6713,11 @@ impl BlockEditor {
         }
         if self.link_tip.is_some() || self.tip_edit.is_some() {
             self.escape_link_tip(cx);
+            return true;
+        }
+        if self.url_tip.is_some() {
+            self.close_url_tip();
+            cx.notify();
             return true;
         }
         if self.link_editor.is_some() {
@@ -5787,6 +6903,8 @@ impl Element for DocumentElement {
             needs_pointer_tracking,
             image_store,
             hovered_image,
+            hovered_callout,
+            hovered_anchor,
             focused_cell,
             cell_marked,
         ) = {
@@ -5827,12 +6945,25 @@ impl Element for DocumentElement {
                 || editor.alt_edit.is_some()
                 || editor.link_editor.is_some()
                 || editor.language_picker.is_some()
+                || editor.callout_picker.is_some()
                 || editor.link_tip.is_some()
+                || editor.url_tip.is_some()
+                || editor.anchor_edit.is_some()
+                || editor.image_resize.is_some()
+                || editor.hover_image_grip.is_some()
                 || editor.drag.is_some()
                 || editor.handle_press.is_some();
             let image_store = editor.host.store.clone();
             let hovered_image = editor
                 .hover_image
+                .as_ref()
+                .and_then(|id| editor.document.block_index(id));
+            let hovered_callout = editor
+                .hover_callout
+                .as_ref()
+                .and_then(|id| editor.document.block_index(id));
+            let hovered_anchor = editor
+                .hover_anchor
                 .as_ref()
                 .and_then(|id| editor.document.block_index(id));
             let focused_cell = editor.table_edit.as_ref().and_then(|state| {
@@ -5861,10 +6992,28 @@ impl Element for DocumentElement {
                 needs_pointer_tracking,
                 image_store,
                 hovered_image,
+                hovered_callout,
+                hovered_anchor,
                 focused_cell,
                 cell_marked,
             )
         };
+        // The resize grip and the two block buttons override the surface's I-beam while hovered
+        // (`cursor: ew-resize`, `cursor: pointer` in editor.css). The whole-window style is used
+        // because these surfaces are custom-painted rather than element hitboxes.
+        let cursor = {
+            let editor = self.editor.read(cx);
+            if editor.image_resize.is_some() || editor.hover_image_grip.is_some() {
+                Some(CursorStyle::ResizeLeftRight)
+            } else if editor.hover_callout.is_some() || editor.hover_anchor.is_some() {
+                Some(CursorStyle::PointingHand)
+            } else {
+                None
+            }
+        };
+        if let Some(cursor) = cursor {
+            window.set_window_cursor_style(cursor);
+        }
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.editor.clone()),
@@ -5887,6 +7036,8 @@ impl Element for DocumentElement {
                 .and_then(|drag| drag.target),
             image_store,
             hovered_image,
+            hovered_callout,
+            hovered_anchor,
             focused_cell,
         };
         paint_document(&layout, &options, &chrome, bounds.origin, window, cx);
