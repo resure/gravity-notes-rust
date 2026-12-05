@@ -34,12 +34,16 @@ case-for-case (395 gn-core tests).
 | System-theme live sync | yes | yes | window appearance observer |
 | Note list rows 48/64px, pinned first, sort modes, hover `⋯`, snippets, inline rename | yes | yes | measured ellipsis (gpui list quirk); F2 / row-menu Rename edit the row in place |
 | Folder rail tree, counts, pinned folders, Trash row, context menu, inline folder rename / new subfolder | yes | yes | rail rows swap to the shared rename field (metadata ids remapped on a folder rename) |
-| Menus: orb / sort / note / row / rail (floating material, hairlines) | yes | yes | pixel-compared (orb within 1–2 device px) |
+| Menus: orb / sort / note / row / rail (floating material, hairlines) | yes | yes | pixel-compared (orb within 1–2 device px); ⌘' list peek, real macOS menu bar |
 | Dialogs: Settings, Shortcuts, About, Trash, Attachments, Move-to, Icon picker, Workspace switcher | yes | yes | `ui::dialogs`, live-committing settings; attachment manager rows show real cover-cropped thumbnails that open the lightbox |
 | Toasts | yes | yes | floating-material toast stack |
 | Backlinks drawer at the pane foot | yes | yes | `ui::panels` (folder-grouped; shown even at 0) |
+| Drag & drop: note → folder, folder re-parenting, drop highlight | yes | yes | native gpui drags (`on_drag`/`can_drop`/`on_drop`), move_note/move_folder + metadata re-prefixing, Escape cancels |
+| Filter dialogs: match highlight + ↑/↓/↵/Esc listbox nav | yes | yes | workspace switcher & move-to port `useListboxNav`/`highlightMatch` (⌘↵ new window, ⌘⌫ remove) |
 | Optional editor toolbar | yes | yes | marks, undo/redo, block-type picker and ⌘K links run real editor commands; the style/colour dropdowns still point at the gutter menu |
 | Note icons (experimental) + emoji | yes | yes | tile/emoji/glyph in list + title |
+| Software updater | yes (Tauri signed in-place install) | partial: manifest check + Update dialog; Download opens the release page | in-place signed-bundle swap needs the release keys; documented deviation |
+| Spell checking (browser-provided) | yes (WKWebView contenteditable) | yes | NSSpellChecker ranges painted as wavy `--danger` underlines in the block editor, gated by Settings › Check spelling |
 | Keyboard shortcuts (47-row table) | yes | yes | table ported; app-level chords bound with a real macOS menu bar (Edit/View/Window), list/search scoping, ⌘' transient list peek, F2 inline rename |
 | Narrow (≤700px) single-pane push layout, mobile top bar with Back, folder drawer | yes | yes | `MobilePane` + narrow branches; rail drawer over the list with scrim; ⋯ opens the note actions in the editor pane; verified at 560×700. The original's swipe-back listens to TouchEvents, which don't exist on macOS desktop — the Back button and Escape cover the same flow |
 | Multiple windows (per-note "Open in New Window", workspace windows) | yes | yes (note-row menu + workspace windows; cascade placement) | verified: second window opens the requested note in its own view |
@@ -72,11 +76,20 @@ case-for-case (395 gn-core tests).
   labels, …) is now exact. Remaining platform gap: per-run font size (`.875em` inline code is
   approximated with a flex-row chip instead).
 - gpui CoreText rasterises weight 600 slightly heavier than the browser; app-wide.
-- Syntax highlighting covers the common languages with a hand-written tokenizer (JSON/JS/TS, Rust,
-  Python, SQL, HTML/XML, CSS, Bash, Markdown) rather than highlight.js's full grammar set; exotic
-  languages render as plain text.
+- Syntax highlighting is hand-written for 36 languages / 110 aliases (all picker grammars + the
+  data/config extras): measured 97.97% char-level parity with real highlight.js on a 34-language
+  corpus, with the residual being hljs regex artifacts (span whitespace, Java constructor rules),
+  not semantic misses. The 193-language long tail of the full hljs build renders as plain text.
 - Hover surfaces (image controls, table toolbar, code pill) show/hide instantly rather than with the
-  original's 100–120ms opacity transition; gpui has no CSS transitions.
+  original's 100–120ms opacity transition; gpui has no CSS transitions. Scrollbars are the native
+  overlay kind (none at rest), matching the original's static appearance.
+- Spell-check uses gpui's wavy underline in `--danger`; WKWebView's indicator is a red *dotted*
+  pattern and system red. Table cells and the source editor are not spell-checked (CodeMirror
+  wasn't either; table cells are a documented follow-up).
+- Update check is real (same manifest), but installing in place is not automated — the Download
+  button opens the release page (in-place install needs the release signing keys).
+- CJK IME composition is implemented against EntityInputHandler and covered by simulated-call tests;
+  it could not be exercised with a real input method in this unattended session.
 - The URL `[text](url)` anchor tip, image drag-resize (`=WxH` grip), heading-anchor editor,
   callout-kind picker and table multi-cell paste are landing in the next editor pass.
 - Wiki-link tip popup (Open / Edit text / Change note / Unlink) and URL-link alias editing are not
