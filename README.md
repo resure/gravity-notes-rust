@@ -12,6 +12,14 @@ cargo run -p gravity-notes            # debug build (GN_DEBUG harness available)
 cargo run -p gravity-notes --release  # release build
 ```
 
+For a double-clickable app with the real macOS identity (Dock icon, "Gravity Notes" app name,
+proper activation), build the bundle:
+
+```sh
+./scripts/bundle-app.sh          # release build → dist/Gravity Notes.app
+open "dist/Gravity Notes.app"
+```
+
 First launch asks for a folder of `.md` files (or creates one). Notes, `.gravity-notes.json`,
 `.trash/` and `Attachments/` are exactly the original's on-disk format, so a vault can be shared
 between both apps without migration.
