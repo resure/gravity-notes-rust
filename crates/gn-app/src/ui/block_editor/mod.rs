@@ -126,6 +126,21 @@
 //! `linktip` (the first ordinary link's tip). Pair it with
 //! `GN_DEBUG="theme:light,openid:<note id>"` to open the note first.
 //!
+//! PASS 6 adds native spell checking (Settings › Editor › "Check spelling", off by default exactly
+//! like the original). The browser used to provide it for free — `EditorPane.tsx` put `spellCheck`
+//! on the editor body and every block's `contentEditable` inherited it (code blocks opted out for
+//! themselves, the title always did). [`crate::ui::spellcheck`] wraps `NSSpellChecker` with a
+//! memoised, unicode-correct UTF-16→UTF-8 range conversion, and [`layout`] merges the misspelled
+//! byte ranges into the same inline-run path as the marks/links: every prose block (Text, headings,
+//! list/todo/toggle, quote, callout) paints gpui's wavy 1px underline in the editor's `--danger`
+//! red, split at the word boundaries so caret geometry, wrapping and selection are untouched. Runs
+//! that already carry a decoration keep it (marks, links and broken chips never stack a squiggle),
+//! `[[wiki links]]` are excluded like the original's atomic chips, and the shaped-run cache key
+//! includes the spell signature, so toggling the preference re-shapes the visible blocks at once.
+//! Not ported: table cells (the browser underlined them too, but the cell shaping path is
+//! separate), the Ignore/Learn context-menu actions, and the source/plain-text editor's inherited
+//! `spellcheck` (a separate surface).
+//!
 //! Deferred still: rich-HTML multiline paste and composition *inside* table cells sharing the
 //! block-level undo coalescing exactly. The code toolbar has no Tab route (the original's toolbar
 //! is pointer/focus chrome too; its `:focus-within` clause only keeps a clicked-in browser button
@@ -7415,7 +7430,7 @@ mod tests {
             selection: None,
             marked: Some((6, 15)),
         };
-        let (text, runs) = layout::inline_runs(&doc, &options, &style);
+        let (text, runs) = layout::inline_runs(&doc, &options, &style, &[]);
         assert_eq!(text.as_ref(), "plain にほん");
         assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
         let underlined: Vec<(usize, usize)> = {

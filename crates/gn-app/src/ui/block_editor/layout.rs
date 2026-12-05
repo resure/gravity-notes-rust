@@ -36,6 +36,7 @@ use super::table::CellPos;
 use crate::theme::NoteColor;
 use crate::ui::images::ImageSize;
 use crate::ui::inline::{InlineDoc, Marks};
+use crate::ui::spellcheck;
 use crate::ui::syntax;
 
 /// The caret-space ↔ shaped-text mapping of a decorated block. `None` for plain text, where the two
@@ -209,12 +210,20 @@ pub struct ShapeKey {
     /// A hash of the source text + hidden ranges, so two blocks that decorate to the same display
     /// text but carry different caret maps cannot share a shaped entry.
     deco: u64,
+    /// A hash of the spell-check ranges painted as wavy underlines (0 when spelling is off or the
+    /// block is clean), so a re-check that changes the underlines cannot reuse a stale shaped entry.
+    spell: u64,
 }
 
 impl ShapeKey {
     fn with_mapping(mut self, source_len: usize, deco: u64) -> Self {
         self.source_len = source_len;
         self.deco = deco;
+        self
+    }
+
+    fn with_spell(mut self, spell: u64) -> Self {
+        self.spell = spell;
         self
     }
 }
@@ -266,6 +275,7 @@ fn make_key(
         color: color_bytes(color),
         source_len: 0,
         deco: 0,
+        spell: 0,
     }
 }
 
@@ -367,6 +377,7 @@ fn push_run(
     style: &RunStyle,
     options: &BlockEditorOptions,
     len: usize,
+    spell: bool,
 ) {
     let mut color = if style.dim {
         options.text_3
@@ -402,16 +413,32 @@ fn push_run(
     } else {
         FontStyle::Normal
     };
+    // A spell-check squiggle only paints where the run carries no underline of its own: marks,
+    // links and broken chips keep their decoration (the original's `<u>`/`<a>` overrode the
+    // WebKit squiggle the same way), and prose ink is where a dictionary underline belongs.
+    let underline = if marks.underline || marks.link.is_some() {
+        Some(UnderlineStyle {
+            color: Some(color),
+            thickness: px(1.0),
+            wavy: false,
+        })
+    } else if spell {
+        // gpui renders `wavy` exactly like a macOS spell-check squiggle: a 1px sine wave three
+        // pixels tall. `--danger` is the editor's red token in both themes.
+        Some(UnderlineStyle {
+            color: Some(options.danger),
+            thickness: px(1.0),
+            wavy: true,
+        })
+    } else {
+        None
+    };
     runs.push(TextRun {
         len,
         font,
         color,
         background_color: background,
-        underline: (marks.underline || marks.link.is_some()).then(|| UnderlineStyle {
-            color: Some(color),
-            thickness: px(1.0),
-            wavy: false,
-        }),
+        underline,
         strikethrough: (marks.strike || style.strike).then(|| StrikethroughStyle {
             color: Some(color),
             thickness: px(1.0),
@@ -420,12 +447,69 @@ fn push_run(
     });
 }
 
+/// Whether a byte range overlaps any of the (sorted, non-overlapping) spell-check ranges.
+fn overlaps_spell(spell: &[Range<usize>], from: usize, to: usize) -> bool {
+    if spell.is_empty() || from >= to {
+        return false;
+    }
+    let index = spell.partition_point(|range| range.end <= from);
+    spell
+        .get(index)
+        .is_some_and(|range| range.start < to && range.end > from)
+}
+
+/// Drop the checker's ranges that fall inside a `[[wiki link]]`.
+///
+/// A chip is an atomic, non-editable span in the original (`contenteditable=false`), so WebKit never
+/// spell-checked one, and while a link is being edited its raw brackets/name are not prose either.
+/// The ranges are returned untouched when nothing overlaps, which is the common case.
+fn spell_ranges_outside_wiki(
+    ranges: Rc<Vec<Range<usize>>>,
+    spans: &[WikiLinkSpan],
+) -> Rc<Vec<Range<usize>>> {
+    if ranges.is_empty() || spans.is_empty() {
+        return ranges;
+    }
+    let filtered: Vec<Range<usize>> = ranges
+        .iter()
+        .filter(|range| {
+            !spans
+                .iter()
+                .any(|span| range.start < span.range.end && range.end > span.range.start)
+        })
+        .cloned()
+        .collect();
+    if filtered.len() == ranges.len() {
+        ranges
+    } else {
+        Rc::new(filtered)
+    }
+}
+
+/// A stable fingerprint of the spell-check decoration, part of the shaped-text cache key: the same
+/// text can gain or lose squiggles when the checker's dictionary learns a word, and the shaped
+/// entry must then be rebuilt. `0` when nothing is underlined (spelling off / clean block), which
+/// keeps the pre-spell-check cache keys unchanged.
+fn spell_signature(spell: &[Range<usize>]) -> u64 {
+    if spell.is_empty() {
+        return 0;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    spell.hash(&mut hasher);
+    // 0 is reserved for "no decorating", so a real signature can never be confused with it.
+    hasher.finish() | 1
+}
+
 /// Build the styled runs for one inline document, split at the selection / IME boundaries so the
 /// selection can be painted through gpui's own text background.
+///
+/// `spell` holds the misspelled byte ranges of `doc.text()` (empty when Settings › Check spelling
+/// is off); runs are split at their boundaries and underlined with gpui's wavy style.
 pub fn inline_runs(
     doc: &InlineDoc,
     options: &BlockEditorOptions,
     style: &RunStyle,
+    spell: &[Range<usize>],
 ) -> (SharedString, Vec<TextRun>) {
     let text = doc.text();
     let total = text.len();
@@ -437,6 +521,11 @@ pub fn inline_runs(
     if let Some((start, end)) = style.marked {
         cuts.push(start.min(total));
         cuts.push(end.min(total));
+    }
+    // Split at every misspelling boundary: the squiggle must cover the word, not the whole run.
+    for range in spell {
+        cuts.push(range.start.min(total));
+        cuts.push(range.end.min(total));
     }
     cuts.sort_unstable();
     cuts.dedup();
@@ -465,7 +554,14 @@ pub fn inline_runs(
                 .marked
                 .is_some_and(|(start, end)| middle >= start && middle < end);
             let mut sub = Vec::with_capacity(1);
-            push_run(&mut sub, &run.marks, style, options, to - from);
+            push_run(
+                &mut sub,
+                &run.marks,
+                style,
+                options,
+                to - from,
+                overlaps_spell(spell, from, to),
+            );
             if let Some(mut run) = sub.pop() {
                 if selected {
                     run.background_color = Some(options.accent_selection);
@@ -1156,13 +1252,23 @@ pub struct WikiLayout<'a> {
 
 /// Decorated-text runs handed to the renderer: where a run is a collapsed chip (and whether its
 /// target is broken), so the paint can colour it like a link instead of like source text.
+///
+/// `spell` holds the misspelled byte ranges of the block's *source* text; they are mapped through
+/// the decoration's offset table so a squiggle lands on the same word even when hidden `[[` brackets
+/// shifted the display text.
 pub fn decorated_runs(
     decorated: &Decorated,
     options: &BlockEditorOptions,
     style: &RunStyle,
+    spell: &[Range<usize>],
 ) -> (SharedString, Vec<TextRun>) {
     let text = decorated.text.as_str();
     let total = text.len();
+    let spell: Vec<Range<usize>> = spell
+        .iter()
+        .map(|range| decorated.display_offset(range.start)..decorated.display_offset(range.end))
+        .filter(|range| range.start < range.end)
+        .collect();
     // The selection / marked ranges live in the block's plain text; map them to the decorated text.
     let selection = style.selection.map(|(start, end)| {
         (
@@ -1180,6 +1286,11 @@ pub fn decorated_runs(
     for (start, end) in [selection, marked].into_iter().flatten() {
         cuts.push(start.min(total));
         cuts.push(end.min(total));
+    }
+    // Split at the mapped misspelling boundaries so the squiggle covers the word only.
+    for range in &spell {
+        cuts.push(range.start.min(total));
+        cuts.push(range.end.min(total));
     }
     let mut offset = 0usize;
     for run in &decorated.runs {
@@ -1209,7 +1320,14 @@ pub fn decorated_runs(
             let selected = selection.is_some_and(|(start, end)| middle >= start && middle < end);
             let marked = marked.is_some_and(|(start, end)| middle >= start && middle < end);
             let mut sub = Vec::with_capacity(1);
-            push_run(&mut sub, &run.marks, style, options, to - from);
+            push_run(
+                &mut sub,
+                &run.marks,
+                style,
+                options,
+                to - from,
+                overlaps_spell(&spell, from, to),
+            );
             let Some(mut text_run) = sub.pop() else {
                 continue;
             };
@@ -1630,6 +1748,17 @@ pub fn layout_document(
                     } else {
                         decorate::wiki_spans(&plain_text)
                     };
+                    // Settings › Editor › "Check spelling": every editable block inherits the
+                    // preference in the original (the browser underlines its contenteditable), which
+                    // is why every block that reaches this arm — Text, headings, quote, list/todo/
+                    // toggle and callout bodies — is checked here. Code, tables, images and dividers
+                    // have their own layout arms above and never get here.
+                    let spell: Option<Rc<Vec<Range<usize>>>> = options
+                        .check_spelling
+                        .then(|| spellcheck::misspelled_ranges(&plain_text));
+                    let spell = spell.map(|ranges| spell_ranges_outside_wiki(ranges, &spans));
+                    let spell_slice: &[Range<usize>] =
+                        spell.as_deref().map(Vec::as_slice).unwrap_or(&[]);
                     // The caret must be strictly INSIDE the link to expand it: a caret merely
                     // touching either edge leaves the chip collapsed, so a plain click on it (which
                     // lands on the nearer edge, exactly like the original's atomic
@@ -1660,9 +1789,9 @@ pub fn layout_document(
                         is_broken(&span.target)
                     });
                     let (text, runs) = if decorated.is_decorated() {
-                        decorated_runs(&decorated, options, &run_style)
+                        decorated_runs(&decorated, options, &run_style, spell_slice)
                     } else {
-                        inline_runs(&input.inline, options, &run_style)
+                        inline_runs(&input.inline, options, &run_style, spell_slice)
                     };
                     let mut key = make_key(
                         ShapeTag::Block,
@@ -1681,6 +1810,9 @@ pub fn layout_document(
                     if decorated.is_decorated() {
                         key = key.with_mapping(decorated.source_len, decorated.signature);
                     }
+                    // The same text can gain/lose squiggles when the dictionary changes; the
+                    // signature keeps the shaped entry in step with the decoration.
+                    key = key.with_spell(spell_signature(spell_slice));
                     let mapping = decorated.is_decorated().then(|| ShapeMapping {
                         source_len: decorated.source_len,
                         source_to_display: Rc::new(
@@ -1902,6 +2034,9 @@ fn layout_table(
         if inline.is_empty() {
             return None;
         }
+        // Table cells are shaped through their own path and are not spell-checked yet: the
+        // browser did underline them (they inherit the pane's `spellcheck`), so this is a known
+        // gap rather than a parity decision — the prose block arms are the ported surface.
         let (text, runs) = inline_runs(
             &inline,
             options,
@@ -1915,6 +2050,7 @@ fn layout_table(
                 selection: None,
                 marked: None,
             },
+            &[],
         );
         let key = make_key(
             ShapeTag::Cell,
@@ -2059,7 +2195,7 @@ mod tests {
     #[test]
     fn decorated_runs_cover_exactly_the_display_text() {
         let decorated = decorated("a [[Note]] b", &[false], &[false]);
-        let (text, runs) = decorated_runs(&decorated, &options(), &plain_style(None));
+        let (text, runs) = decorated_runs(&decorated, &options(), &plain_style(None), &[]);
         assert_eq!(text.as_ref(), "a Note b");
         assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
     }
@@ -2068,7 +2204,7 @@ mod tests {
     fn chip_runs_use_link_ink_and_a_wash() {
         let decorated = decorated("a [[Note]] b", &[false], &[false]);
         let options = options();
-        let (text, runs) = decorated_runs(&decorated, &options, &plain_style(None));
+        let (text, runs) = decorated_runs(&decorated, &options, &plain_style(None), &[]);
         let chip_start = text.find("Note").expect("chip text");
         let mut cursor = 0usize;
         let mut chip_run = None;
@@ -2088,7 +2224,7 @@ mod tests {
     fn broken_chips_are_muted_and_underlined() {
         let decorated = decorated("[[Missing]]", &[false], &[true]);
         let options = options();
-        let (_, runs) = decorated_runs(&decorated, &options, &plain_style(None));
+        let (_, runs) = decorated_runs(&decorated, &options, &plain_style(None), &[]);
         let chip = runs.first().expect("one run");
         assert_eq!(chip.color, options.text_3);
         assert!(chip.underline.is_some());
@@ -2100,12 +2236,140 @@ mod tests {
         let decorated = decorated("a [[Note]] b", &[false], &[false]);
         // Source 2..9 covers `[[Note`; the decorated equivalent is 2..7.
         let options = options();
-        let (_, runs) = decorated_runs(&decorated, &options, &plain_style(Some((2, 10))));
+        let (_, runs) = decorated_runs(&decorated, &options, &plain_style(Some((2, 10))), &[]);
         let selected: Vec<&TextRun> = runs
             .iter()
             .filter(|run| run.background_color == Some(options.accent_selection))
             .collect();
         assert!(!selected.is_empty(), "the chip text is selected");
+    }
+
+    /// The byte ranges of the wavy (spell-check) underline runs, with their flags.
+    fn wavy_runs(runs: &[TextRun]) -> Vec<(usize, usize, Hsla)> {
+        let mut offset = 0usize;
+        let mut found = Vec::new();
+        for run in runs {
+            let start = offset;
+            offset += run.len;
+            if let Some(underline) = run.underline.as_ref()
+                && underline.wavy
+            {
+                found.push((start, offset, underline.color.unwrap_or_default()));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn misspelled_ranges_paint_as_wavy_danger_underlines() {
+        let doc = InlineDoc::parse("teh quikc brownn foxx");
+        let options = options();
+        let (text, runs) = inline_runs(&doc, &options, &plain_style(None), &[0..3, 4..9]);
+        assert_eq!(text.as_ref(), "teh quikc brownn foxx");
+        // The misspelled bytes (0..3 = "teh", 4..9 = "quikc") carry exactly the squiggle; the
+        // clean remainder of the block is not underlined.
+        let wavy = wavy_runs(&runs);
+        let spans: Vec<(usize, usize)> = wavy.iter().map(|(a, b, _)| (*a, *b)).collect();
+        assert_eq!(spans, vec![(0, 3), (4, 9)]);
+        for (.., color) in &wavy {
+            assert_eq!(*color, options.danger);
+        }
+        // Run lengths still cover the whole text (no bytes dropped by the spell cuts).
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+    }
+
+    #[test]
+    fn spell_underline_never_stacks_over_an_existing_one() {
+        // `<u>` keeps its solid underline; the plain word next to it gets the wavy squiggle.
+        let doc = InlineDoc::parse("<u>teh</u> quikc");
+        let options = options();
+        let (_, runs) = inline_runs(&doc, &options, &plain_style(None), &[0..3, 4..9]);
+        let mut offset = 0usize;
+        let mut first = None;
+        let mut second = None;
+        for run in &runs {
+            if offset == 0 {
+                first = run.underline.clone();
+            }
+            if offset == 4 {
+                second = run.underline.clone();
+            }
+            offset += run.len;
+        }
+        let first = first.expect("run for the <u> word");
+        assert!(!first.wavy, "the mark's own underline wins");
+        let second = second.expect("run for the plain word");
+        assert!(second.wavy, "plain prose gets the spell squiggle");
+    }
+
+    #[test]
+    fn spell_underline_never_stacks_over_a_link() {
+        // Ordinary links paint their own solid underline (`.content a` in editor.css); a URL is
+        // flagged by no dictionary, but the link's display text must keep its decoration even when
+        // the link text itself is misspelled.
+        let doc = InlineDoc::parse("<a href=\"https://example.com\">teh</a> quikc");
+        let options = options();
+        let (_, runs) = inline_runs(&doc, &options, &plain_style(None), &[0..3, 4..9]);
+        let mut offset = 0usize;
+        let mut link = None;
+        let mut prose = None;
+        for run in &runs {
+            if offset == 0 {
+                link = run.underline.clone();
+            }
+            if offset == 4 {
+                prose = run.underline.clone();
+            }
+            offset += run.len;
+        }
+        let link = link.expect("run for the link text");
+        assert!(!link.wavy, "the link keeps its solid underline");
+        let prose = prose.expect("run for the plain word");
+        assert!(prose.wavy, "plain prose gets the squiggle");
+    }
+
+    #[test]
+    fn spell_ranges_inside_wiki_links_are_dropped() {
+        // "see [[Note]] ther": `Note` (6..10) lives in the atomic chip, `ther` (13..17) is prose.
+        let spans = decorate::wiki_spans("see [[Note]] ther");
+        assert_eq!(spans.len(), 1);
+        let ranges = Rc::new(vec![6..10, 13..17]);
+        let filtered = spell_ranges_outside_wiki(ranges, &spans);
+        assert_eq!(filtered.as_slice(), &[13..17]);
+        // Nothing to filter: the same allocation is handed back.
+        let ranges = Rc::new(vec![13..17]);
+        let filtered = spell_ranges_outside_wiki(ranges.clone(), &spans);
+        assert!(Rc::ptr_eq(&ranges, &filtered));
+        // No wiki links at all: untouched.
+        let ranges = Rc::new(vec![0..3]);
+        assert!(Rc::ptr_eq(
+            &ranges,
+            &spell_ranges_outside_wiki(ranges.clone(), &[])
+        ));
+    }
+
+    #[test]
+    fn spell_ranges_follow_the_wiki_decoration_mapping() {
+        // "a [[Note]] teh": the chip hides four bytes, so source 11..14 ("teh") is display 7..10.
+        let decorated = decorated("a [[Note]] teh", &[false], &[false]);
+        let options = options();
+        let (text, runs) = decorated_runs(&decorated, &options, &plain_style(None), &[11..14]);
+        assert_eq!(text.as_ref(), "a Note teh");
+        let wavy = wavy_runs(&runs);
+        assert_eq!(
+            wavy.iter().map(|(a, b, _)| (*a, *b)).collect::<Vec<_>>(),
+            vec![(7, 10)],
+            "the squiggle moved with the collapsed chip"
+        );
+    }
+
+    #[test]
+    fn spell_signature_is_zero_only_for_clean_blocks() {
+        assert_eq!(spell_signature(&[]), 0);
+        // A real decoration can never hash to the reserved 0.
+        assert_ne!(spell_signature(&[0..3]), 0);
+        assert_eq!(spell_signature(&[0..3]), spell_signature(&[0..3]));
+        assert_ne!(spell_signature(&[0..3]), spell_signature(&[4..9]));
     }
 
     #[test]

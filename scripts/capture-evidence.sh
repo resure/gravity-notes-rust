@@ -68,22 +68,24 @@ shoot 14-settings       "theme:light,dialog:settings"    ""  1100 740 5000
 shoot 15-shortcuts      "theme:light,dialog:shortcuts"   ""  1100 740 5000
 shoot 16-attachments    "theme:light,dialog:attachments" ""  1100 740 5000
 # Pass-4/5 editor surfaces (need the fixture note the script creates below).
-shoot 19-code-toolbar   "theme:light,openid:Evidence Note.md" "codetoolbar"  1100 900 5000
-shoot 20-language-picker "theme:light,openid:Evidence Note.md" "langpicker"  1100 900 5000
-shoot 21-wiki-tip       "theme:light,openid:Evidence Note.md" "wikitip"      1100 900 5000
-shoot 22-image-resize   "theme:light,openid:Evidence Note.md" "imageresize"  1100 900 5000
-shoot 23-anchor-editor  "theme:light,openid:Evidence Note.md" "anchormenu"   1100 900 5000
-shoot 24-link-tip       "theme:light,openid:Evidence Note.md" "linktip"      1100 900 5000
-shoot 25-table-paste    "theme:light,openid:Evidence Note.md" "tablepaste"   1100 900 5000
+shoot 20-code-toolbar   "theme:light,openid:Evidence Note.md" "codetoolbar"  1100 900 5000
+shoot 21-language-picker "theme:light,openid:Evidence Note.md" "langpicker"  1100 900 5000
+shoot 22-wiki-tip       "theme:light,openid:Evidence Note.md" "wikitip"      1100 900 5000
+shoot 23-image-resize   "theme:light,openid:Evidence Note.md" "imageresize"  1100 900 5000
+shoot 24-anchor-editor  "theme:light,openid:Evidence Note.md" "anchormenu"   1100 900 5000
+shoot 25-link-tip       "theme:light,openid:Evidence Note.md" "linktip"      1100 900 5000
+shoot 26-table-paste    "theme:light,openid:Evidence Note.md" "tablepaste"   1100 900 5000
 # Drag & drop + dialog listbox UX.
-shoot 26-drag-note      "theme:light,rail,dragnote:Work" "" 1100 740 5000
-shoot 27-drag-folder    "theme:light,rail,dragfolder:Recipes>Work" "" 1100 740 5000
-shoot 28-move-to        "theme:light,dialog:moveto,moveto:Work" "" 1100 740 5000
-shoot 29-workspaces     "theme:light,dialog:workspaces,workspaces:demo" "" 1100 740 5000
+shoot 27-drag-note      "theme:light,rail,dragnote:Work" "" 1100 740 5000
+shoot 28-drag-folder    "theme:light,rail,dragfolder:Recipes>Work" "" 1100 740 5000
+shoot 29-move-to        "theme:light,dialog:moveto,moveto:Work" "" 1100 740 5000
+shoot 30-workspaces     "theme:light,dialog:workspaces,workspaces:demo" "" 1100 740 5000
 # Software update sheet (state injected; the real check needs network).
-shoot 30-update         "theme:light,updatestate:available,dialog:update" "" 1000 760 5200
+shoot 31-update         "theme:light,updatestate:available,dialog:update" "" 1000 760 5200
 # Spell-check underlines on a scratch note.
-shoot 31-spellcheck     "theme:light,spellcheck,openid:Evidence Note.md" "" 1100 900 5000
+shoot 32-spellcheck     "theme:light,spellcheck,openid:Evidence Note.md" "" 1100 900 5000
+shoot 33-spellcheck-dark "theme:dark,spellcheck,openid:Evidence Note.md" "" 1100 900 5000
+shoot 34-spellcheck-off "theme:light,openid:Evidence Note.md" "" 1100 900 5000
 shoot 17-narrow-list    "theme:light,mobile:list"        ""  560 700 5000
 shoot 18-narrow-editor  "theme:light,mobile:editor"      ""  560 700 5000
 shoot 19-narrow-drawer  "theme:light,mobile:list,drawer" ""  560 700 5000
