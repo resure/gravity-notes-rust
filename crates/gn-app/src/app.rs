@@ -145,7 +145,35 @@ pub enum DialogKind {
     MoveTo { note_id: String },
     IconPicker { note_id: String },
     ConfirmDeleteFolder { path: String },
+    Update,
 }
+
+/// The software-updater state shown by [`DialogKind::Update`].
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum UpdateStatus {
+    /// Never checked in this session.
+    #[default]
+    Idle,
+    /// A manifest check is in flight.
+    Checking,
+    /// The manifest reports the running version (or older).
+    UpToDate,
+    /// A newer release exists.
+    Available {
+        version: String,
+        notes: Option<String>,
+        /// The release page to open from the dialog's Download button.
+        url: String,
+    },
+    /// The check failed (offline, malformed manifest, …).
+    Error(String),
+}
+
+/// The update manifest the original's Tauri updater polls.
+pub const UPDATE_MANIFEST_URL: &str =
+    "https://github.com/resure/gravity-notes/releases/latest/download/latest.json";
+/// The human-facing release page the dialog's Download button opens.
+pub const UPDATE_RELEASES_URL: &str = "https://github.com/resure/gravity-notes/releases/latest";
 
 /// The in-memory full-text search index (the original's `contentById` + `lowerById`).
 #[derive(Clone, Debug, Default)]
@@ -241,6 +269,8 @@ pub struct GravityNotes {
     /// `⌘’` peek: with the left panel collapsed, the list opens as a transient overlay; a second
     /// press (or Escape) dismisses it. Matches the original's `peekSidebar` action.
     pub peeking_sidebar: bool,
+    /// The software-updater check state (the original's Tauri updater, minus the bundle swap).
+    pub update: UpdateStatus,
     /// True when this window was opened for one note ("Open in New Window"): its native title
     /// tracks the note, while workspace windows show "<workspace> — Gravity Notes".
     note_window: bool,
@@ -267,7 +297,13 @@ pub struct GravityNotes {
     /// The block editor entity for the open note (Markdown notes in Blocks mode).
     pub block_editor: Option<gpui::Entity<BlockEditor>>,
     block_editor_note: Option<String>,
-    block_editor_style: Option<(EditorFont, ThemeMode, crate::prefs::AccentPref, TextWidth)>,
+    block_editor_style: Option<(
+        EditorFont,
+        ThemeMode,
+        crate::prefs::AccentPref,
+        TextWidth,
+        bool,
+    )>,
 
     // async bookkeeping (dropping a Task cancels it)
     _load_task: Option<Task<()>>,
@@ -352,6 +388,7 @@ impl GravityNotes {
             mobile_pane: MobilePane::List,
             mobile_rail_open: false,
             peeking_sidebar: false,
+            update: UpdateStatus::Idle,
             note_window: launch.note.is_some(),
             window_title: "Gravity Notes".to_string(),
             pending_open_note: launch.note.clone(),
@@ -2413,6 +2450,7 @@ impl GravityNotes {
                     "trash" => DialogKind::Trash,
                     "attachments" => DialogKind::Attachments,
                     "workspaces" => DialogKind::WorkspaceSwitcher,
+                    "update" => DialogKind::Update,
                     "moveto" => DialogKind::MoveTo {
                         note_id: self
                             .session
@@ -2524,6 +2562,35 @@ impl GravityNotes {
             "icons" => {
                 self.prefs.show_note_icons = !self.prefs.show_note_icons;
                 self.persist();
+                cx.notify();
+            }
+            // Screenshot hook for the updater sheet (the real check needs network; these inject the
+            // states deterministically).
+            "updatestate" => {
+                self.update = match arg {
+                    "checking" => UpdateStatus::Checking,
+                    "uptodate" => UpdateStatus::UpToDate,
+                    "error" => UpdateStatus::Error(
+                        "Could not reach the update server (offline).".to_string(),
+                    ),
+                    _ => UpdateStatus::Available {
+                        version: "0.15.0".to_string(),
+                        notes: Some(
+                            "## What's new\n\n- Faster search on large vaults\n- Folder drag and drop\n- Fixed a crash when the vault moved".to_string(),
+                        ),
+                        url: UPDATE_RELEASES_URL.to_string(),
+                    },
+                };
+                cx.notify();
+            }
+            "spellcheck" => {
+                self.prefs.check_spelling = !self.prefs.check_spelling;
+                self.persist();
+                // The block editor's style key includes the preference, so this rebuilds options.
+                let options = self.block_editor_options();
+                if let Some(editor) = self.block_editor.clone() {
+                    let _ = editor.update(cx, |editor, cx| editor.set_options(options, cx));
+                }
                 cx.notify();
             }
             "sidebar" => self.toggle_sidebar(cx),
@@ -2666,6 +2733,7 @@ impl GravityNotes {
     fn block_editor_options(&self) -> BlockEditorOptions {
         let mut options = BlockEditorOptions::from_theme(&self.theme);
         options.mono_family = theme::MONO_FONT.into();
+        options.check_spelling = self.prefs.check_spelling;
         options
     }
 
@@ -2687,6 +2755,7 @@ impl GravityNotes {
             self.prefs.theme.resolve(self.system_dark),
             self.prefs.accent,
             self.text_width(),
+            self.prefs.check_spelling,
         );
         let style_changed = self.block_editor_style.as_ref() != Some(&style_key);
         if self.block_editor.is_none() || self.block_editor_note.as_deref() != Some(&note_id) {
@@ -3529,5 +3598,151 @@ impl GravityNotes {
             }
             FocusSurface::Other => {}
         }
+    }
+}
+
+impl GravityNotes {
+    /// Open the software-update sheet, mirroring the original: show it first, then kick a check off
+    /// unless one is already running or an update is already known.
+    pub fn open_update_dialog(&mut self, cx: &mut Context<Self>) {
+        let should_check = !matches!(
+            self.update,
+            UpdateStatus::Checking | UpdateStatus::Available { .. }
+        );
+        self.open_dialog(DialogKind::Update, cx);
+        if should_check {
+            self.check_for_updates(cx);
+        }
+    }
+
+    /// Fetch and compare the update manifest (the original's updater check).
+    ///
+    /// `curl` is used from the background executor rather than an HTTP stack: macOS ships it, the
+    /// manifest is a single small JSON file, and the check must never block the UI.
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        self.update = UpdateStatus::Checking;
+        cx.notify();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let task = cx.background_executor().spawn(async move {
+                let output = std::process::Command::new("curl")
+                    .args(["-fsSL", "--max-time", "15", UPDATE_MANIFEST_URL])
+                    .output();
+                match output {
+                    Ok(output) if output.status.success() => {
+                        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+                    }
+                    Ok(output) => Err(format!(
+                        "Could not reach the update server (curl exited with {}).",
+                        output.status
+                    )),
+                    Err(error) => Err(format!("Could not run curl: {error}")),
+                }
+            });
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.update = match result {
+                    Err(error) => UpdateStatus::Error(error),
+                    Ok(body) => match parse_update_manifest(&body, env!("CARGO_PKG_VERSION")) {
+                        Some(status) => status,
+                        None => UpdateStatus::Error(
+                            "The update server returned an unexpected manifest.".to_string(),
+                        ),
+                    },
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// Compare a Tauri updater manifest (`{ "version": "0.15.0", "notes": "…" }`) with the running
+/// version. Returns `UpToDate`, `Available`, or `None` for a malformed manifest.
+pub fn parse_update_manifest(body: &str, current_version: &str) -> Option<UpdateStatus> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let version = value.get("version")?.as_str()?.trim().to_string();
+    if version.is_empty() {
+        return None;
+    }
+    if !version_is_newer(&version, current_version) {
+        return Some(UpdateStatus::UpToDate);
+    }
+    let notes = value
+        .get("notes")
+        .and_then(|notes| notes.as_str())
+        .filter(|notes| !notes.trim().is_empty())
+        .map(|notes| notes.to_string());
+    Some(UpdateStatus::Available {
+        version,
+        notes,
+        url: UPDATE_RELEASES_URL.to_string(),
+    })
+}
+
+/// Numeric, dot-separated version comparison (`0.15.0` > `0.14.9`); prerelease/build suffixes are
+/// ignored (the manifest publishes plain release versions).
+pub fn version_is_newer(remote: &str, current: &str) -> bool {
+    fn parts(version: &str) -> Vec<u64> {
+        let release = version.split(['-', '+']).next().unwrap_or(version).trim();
+        release
+            .split('.')
+            .map(|part| {
+                part.chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+            })
+            .map(|part| part.parse::<u64>().unwrap_or(0))
+            .collect()
+    }
+    let mut remote = parts(remote);
+    let mut current = parts(current);
+    while remote.len() < current.len() {
+        remote.push(0);
+    }
+    while current.len() < remote.len() {
+        current.push(0);
+    }
+    remote > current
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::{UpdateStatus, parse_update_manifest, version_is_newer};
+
+    #[test]
+    fn version_comparison_is_numeric_and_pads_short_versions() {
+        assert!(version_is_newer("0.15.0", "0.14.0"));
+        assert!(version_is_newer("0.14.1", "0.14.0"));
+        assert!(version_is_newer("1.0", "0.99.99"));
+        assert!(!version_is_newer("0.14.0", "0.14.0"));
+        assert!(!version_is_newer("0.13.9", "0.14.0"));
+        // Suffixes are ignored (release manifests publish plain versions).
+        assert!(!version_is_newer("0.14.0-beta.1", "0.14.0"));
+        assert!(version_is_newer("0.15.0-rc.1", "0.14.9"));
+    }
+
+    #[test]
+    fn manifest_parses_available_and_up_to_date() {
+        let newer = r#"{"version":"0.15.0","notes":"- Faster search\n- Drag and drop","pub_date":"2026-01-01T00:00:00Z"}"#;
+        match parse_update_manifest(newer, "0.14.0") {
+            Some(UpdateStatus::Available {
+                version,
+                notes,
+                url,
+            }) => {
+                assert_eq!(version, "0.15.0");
+                assert_eq!(notes.as_deref(), Some("- Faster search\n- Drag and drop"));
+                assert!(url.ends_with("/releases/latest"));
+            }
+            other => panic!("expected available, got {other:?}"),
+        }
+        let same = r#"{"version":"0.14.0"}"#;
+        assert_eq!(
+            parse_update_manifest(same, "0.14.0"),
+            Some(UpdateStatus::UpToDate)
+        );
+        assert_eq!(parse_update_manifest("{}", "0.14.0"), None);
+        assert_eq!(parse_update_manifest("not json", "0.14.0"), None);
     }
 }

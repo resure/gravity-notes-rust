@@ -257,7 +257,14 @@ pub struct PersistedState {
 }
 
 /// `~/Library/Application Support/Gravity Notes/`.
+///
+/// `GN_DATA_DIR` overrides the location (dev/test runs, the capture scripts and the bundled
+/// test fixture use it to keep throwaway vaults and state inside the repository instead of the
+/// user's real app data).
 pub fn app_support_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("GN_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
     let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     base.join("Gravity Notes")
 }

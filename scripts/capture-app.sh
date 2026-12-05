@@ -6,6 +6,10 @@ OUT="${1:-/tmp/gn-window.png}"
 cd "$(dirname "$0")/.."
 # Never steal focus from whatever the developer is doing.
 export GN_NO_FOCUS=1
+# Keep test runs away from the user's real app data: vaults + state live under target/.
+if [ -z "${GN_DATA_DIR:-}" ]; then
+  export GN_DATA_DIR="$(pwd)/target/capture-data"
+fi
 cargo build -q 2>/dev/null
 pkill -x gravity-notes 2>/dev/null || true
 sleep 0.5

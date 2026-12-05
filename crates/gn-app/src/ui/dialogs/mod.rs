@@ -27,6 +27,7 @@ pub mod move_to;
 pub mod settings;
 pub mod shortcuts;
 pub mod trash;
+pub mod update;
 pub mod workspace_switcher;
 
 /// Everything one opening of a sheet remembers. Opening a different sheet replaces the whole
@@ -247,6 +248,7 @@ pub fn render(
         DialogKind::MoveTo { note_id } => move_to::render(state, note_id, viewport, cx),
         DialogKind::IconPicker { note_id } => icon_picker::render(state, note_id, viewport, cx),
         DialogKind::WorkspaceSwitcher => workspace_switcher::render(state, viewport, cx),
+        DialogKind::Update => update::render(state, viewport, cx),
         DialogKind::ConfirmDeleteFolder { path } => {
             workspace_switcher::render_confirm_delete_folder(state, path, viewport, cx)
         }

@@ -2,7 +2,7 @@
 # (Re)create the demo vault used for visual checks: nine notes in folders, pins, sidecar metadata.
 # Usage: scripts/make-demo-vault.sh   (scrubs any edits/trash an agent's test run made)
 set -euo pipefail
-APP_SUPPORT="$HOME/Library/Application Support/Gravity Notes"
+APP_SUPPORT="${GN_DATA_DIR:-$HOME/Library/Application Support/Gravity Notes}"
 VAULT="$APP_SUPPORT/demo-vault"
 rm -rf "$VAULT"
 mkdir -p "$VAULT"/{Work/Projects/Gravity\ Notes,Recipes,Learning,Travel/Japan\ 2025,Home,Ideas}

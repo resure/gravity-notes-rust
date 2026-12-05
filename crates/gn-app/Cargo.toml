@@ -19,3 +19,9 @@ anyhow.workspace = true
 unicode-segmentation.workspace = true
 dirs.workspace = true
 chrono.workspace = true
+
+# Native macOS services the webview used to provide for free. Kept target-gated so the crate still
+# describes a portable Rust app; the binary targets macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+cocoa = "=0.26.0"
+objc = "0.2"

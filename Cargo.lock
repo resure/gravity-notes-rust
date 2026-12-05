@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "gn-core"
-version = "0.1.0"
+version = "0.14.0"
 dependencies = [
  "dirs 7.0.0",
  "notify",
@@ -2011,13 +2011,15 @@ dependencies = [
 
 [[package]]
 name = "gravity-notes"
-version = "0.1.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "cocoa",
  "dirs 7.0.0",
  "gn-core",
  "gpui",
+ "objc",
  "serde",
  "serde_json",
  "unicode-segmentation",

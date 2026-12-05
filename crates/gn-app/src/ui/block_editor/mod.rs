@@ -241,6 +241,8 @@ pub struct BlockEditorOptions {
     pub danger: Hsla,
     /// The floating-card shadow (`--shadow-3`), used by the pass-2 menus and selection toolbar.
     pub shadow_3: Vec<BoxShadow>,
+    /// Settings › Editor › "Check spelling": underline misspellings while editing.
+    pub check_spelling: bool,
 }
 
 impl Default for BlockEditorOptions {
@@ -301,6 +303,7 @@ impl Default for BlockEditorOptions {
             text_4: gpui::hsla(30.0 / 360.0, 0.06, 0.74, 1.0),
             danger: gpui::hsla(5.0 / 360.0, 0.70, 0.50, 1.0),
             shadow_3: Vec::new(),
+            check_spelling: false,
         }
     }
 }
@@ -337,6 +340,7 @@ impl BlockEditorOptions {
             text_4: theme.text_4,
             danger: theme.danger,
             shadow_3: theme.shadow_3.clone(),
+            check_spelling: false,
         }
     }
 

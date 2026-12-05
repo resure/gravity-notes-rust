@@ -212,10 +212,15 @@ pub fn build(
     card_div = card_div.child(hairline(&theme));
     cursor_y += 9.0;
 
-    let about = MenuItems::new().item(
-        MenuItemData::new("About Gravity Notes").icon("house"),
-        action(|this, _, cx| this.open_dialog(DialogKind::About, cx)),
-    );
+    let about = MenuItems::new()
+        .item(
+            MenuItemData::new("Check for Updates\u{2026}").icon("refresh"),
+            action(|this, _, cx| this.open_update_dialog(cx)),
+        )
+        .item(
+            MenuItemData::new("About Gravity Notes").icon("house"),
+            action(|this, _, cx| this.open_dialog(DialogKind::About, cx)),
+        );
     card_div = card_div.child(item_list(&theme, &about, &view));
     let _ = cursor_y;
 

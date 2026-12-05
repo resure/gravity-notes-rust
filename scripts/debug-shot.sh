@@ -8,6 +8,14 @@ WAIT="${3:-2400}"
 cd "$(dirname "$0")/.."
 # Never steal focus from whatever the developer is doing.
 export GN_NO_FOCUS=1
+# Keep test runs away from the user's real app data: vaults + state live under target/.
+if [ -z "${GN_DATA_DIR:-}" ]; then
+  export GN_DATA_DIR="$(pwd)/target/capture-data"
+fi
+# First run (or after a clean): lay down the fixture vault the captures expect.
+if [ ! -d "$GN_DATA_DIR/demo-vault" ]; then
+  bash scripts/make-demo-vault.sh >/dev/null
+fi
 cargo build -q 2>/dev/null
 pkill -x gravity-notes 2>/dev/null || true
 sleep 0.5
